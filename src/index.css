@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-ivory-50: #FCFCF9;
+  --color-ivory-100: #F9F8F4;
+  --color-ivory-200: #F1EFE8;
+  --color-ivory-300: #E4E1D6;
+
+  --color-forest-950: #0A1D14;
+  --color-forest-900: #0F2A1E;
+  --color-forest-800: #163A2A;
+  --color-forest-700: #1F4E39;
+  --color-forest-600: #2A674C;
+
+  --color-charcoal-950: #121513;
+  --color-charcoal-900: #171B18;
+  --color-charcoal-700: #3A423C;
+  --color-charcoal-500: #5E6760;
+  --color-charcoal-400: #7B857D;
+
+  --color-lime-400: #C8F550;
+  --color-lime-500: #B4E82E;
+  --color-lime-600: #8BC014;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #F9F8F4;
+    color: #171B18;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #0F2A1E;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
