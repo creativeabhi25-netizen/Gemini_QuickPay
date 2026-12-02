@@ -1,45 +1,54 @@
-# QUICKPAY — Intelligent Payments. Effortlessly.
+# QuickPay — Intelligent Payments. Effortlessly.
 
-QUICKPAY is a merchant-first payment orchestration platform built to simplify how businesses integrate, route, monitor, and reconcile digital payments across multiple payment service providers.
+QuickPay is a merchant-first payment gateway reseller and orchestration dashboard targeting Indian D2C merchants and enterprises (long-term planning target: ₹100 Cr monthly merchant GMV).
 
-> **Sandbox Notice:** This release operates strictly in sandbox demonstration mode using simulated local adapters for Razorpay, PayU, Cashfree, and Stripe. No live financial transactions, external PSP API calls, or raw card processing occur.
+> **Runtime Note:** Because this Google AI Studio workspace runs an Express + Vite Node server on port `3000`, the backend uses **Vite + React + Express + TypeScript + built-in Node SQLite (`node:sqlite`)** rather than Next.js App Router + Prisma binary engines. Everything runs locally via `npm install && npm run dev` with zero paid cloud services.
 
----
-
-## Key Capabilities
-
-- **Public Website (`/`, `/platform`, `/solutions`, `/technology`, `/about`, `/early-access`, `/contact`)**: Product positioning, conceptual architecture, segment solutions, early-access intake, and contact inquiry persistence.
-- **Merchant Console (`/console`)**: 14 operational sections covering Overview metrics & SVG trend charts, Transactions & trace inspector, Payment Providers, Payment Performance, Deterministic Routing & Rules with dry-run simulator, Refunds, Settlements, Reconciliation, Reports (CSV/JSON export), Webhooks & HMAC verification, API & Developer Settings, Team & Permissions, Business Profile, and Support.
-- **Platform Admin Console (`/admin`)**: Multi-tenant oversight, merchant onboarding & status management, cross-tenant sandbox transaction monitor, user/role management, immutable audit logs, and lead intake review.
-- **Security & Isolation**: `scrypt` password hashing, in-memory Bearer sessions, 5-role RBAC, strict server-side tenant isolation, rate limiting, Zod validation, SSRF-safe webhook validation, HMAC-SHA256 signature verification, and zero raw card data collection.
+> **Sandbox Notice:** Live mode is locked (`Disabled in this build`). No real money moves, and card numbers / CVV / PayU salt are never stored or exposed to the browser.
 
 ---
 
-## Local Setup
+## Local Setup & PayU Test Credentials
 
-1. **Prerequisites**: Node.js `v22+` (uses built-in `node:sqlite`).
-2. **Install dependencies**:
+1. **Get PayU Sandbox Credentials (Optional — Mock mode works without env vars)**
+   - Log in to the PayU Test Dashboard (`https://test.payu.in`) and copy your **Test Merchant Key** and **Test Salt** under *Access Test Merchant Key and Salt*.
+
+2. **Configure Environment**
+   ```bash
+   cp .env.example .env.local
+   ```
+   Fill in `PAYU_KEY` and `PAYU_SALT` inside `.env.local` (server-side only). Default test endpoints:
+   - `PAYU_BASE_URL=https://test.payu.in`
+   - `APP_BASE_URL=http://localhost:3000`
+
+3. **Install, Migrate, Seed & Start**
    ```bash
    npm install
-   ```
-3. **Configure environment** (optional — works out-of-the-box in sandbox mode):
-   Copy `.env.example` to `.env` if overriding `PORT`, `DATABASE_PATH`, or `PLATFORM_ADMIN_PASSCODE`.
-4. **Start development server** (Express API + Vite frontend on port `3000`):
-   ```bash
+   npm run db:migrate
+   npm run db:seed
    npm run dev
    ```
-5. **Run verification checks**:
-   ```bash
-   npm run lint
-   npm test
-   npm run build
-   ```
+   Open `http://localhost:3000`.
+
+4. **Localhost Callbacks & Webhooks**
+   - Browser checkout redirects (`surl` / `furl` to `http://localhost:3000/api/payu/callback/...`) work directly on localhost because PayU submits a browser POST redirect back to `APP_BASE_URL`.
+   - Server-to-server PayU webhooks cannot reach `localhost` without a public tunnel. For webhook delivery testing locally, run a free tunnel such as `cloudflared tunnel --url http://localhost:3000` or `ngrok http 3000` and configure the generated URL in PayU Dashboard (`POST /api/webhooks/payu`). Without a tunnel, the `surl` callback + `verify_payment` double-check handles confirmation.
 
 ---
 
-## Documentation Index
+## Verification Scripts
 
-- [Architecture & Security Model](docs/ARCHITECTURE.md)
-- [Relational Database Schema](docs/DATABASE.md)
-- [REST API Reference](docs/API.md)
-- [Sandbox Testing & Deployment Guide](docs/SANDBOX_AND_DEPLOYMENT.md)
+```bash
+npm run typecheck   # Strict TypeScript check
+npm run lint        # Typecheck alias
+npm test            # Vitest suite (PayU SHA-512 hash + API tests)
+npm run build       # Production Vite bundle
+```
+
+---
+
+## Build Phases
+
+- **Phase 1 (Complete):** Design system (`240px` dark sidebar `#0B1220`, `56px` top bar, `1280px` viewport, TEST MODE / locked LIVE toggle, test balance + top-up), **Overview** (5 KPIs, 7/30d Recharts volume line chart, method mix donut, provider health, recent transactions), **Payments** (multi-filter table + row-click detail drawer with timeline & raw JSON viewer), and **168 seeded transactions**.
+- **Phase 2 (Next after "continue"):** PayU Sandbox Checkout Playground (`_payment` redirect, reverse hash verification, `verify_payment`), Payment Links, Refunds (`cancel_refund_transaction`), and simulated T+0/T+1 Settlements CSV export.
+- **Phase 3 (After Phase 2):** Payouts simulator (`queued` / `processing` / `processed` / `reversed`), Orchestration routing rules + outage failover toggle, Idempotent Webhooks log/replay, Developer Hash Debugger, and Merchant Settings.

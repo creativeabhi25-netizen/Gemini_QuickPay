@@ -777,6 +777,174 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_notif_scope ON notifications(recipient_scope, merchant_id, is_read);
     `,
   },
+  {
+    version: 3,
+    name: '003_quickpay_orchestration_v1',
+    up: `
+      CREATE TABLE IF NOT EXISTS qp_merchants (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        business_name TEXT NOT NULL,
+        support_email TEXT NOT NULL,
+        website_url TEXT NOT NULL DEFAULT '',
+        gstin TEXT NOT NULL DEFAULT '',
+        settlement_cycle TEXT NOT NULL DEFAULT 'T+1',
+        test_balance_paise INTEGER NOT NULL DEFAULT 25000000 CHECK (test_balance_paise >= 0),
+        default_provider TEXT NOT NULL DEFAULT 'payu_sandbox',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_transactions (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        txnid TEXT NOT NULL UNIQUE,
+        mihpayid TEXT,
+        amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+        currency TEXT NOT NULL DEFAULT 'INR',
+        method TEXT NOT NULL CHECK (method IN ('upi', 'card', 'netbanking', 'wallet')),
+        status TEXT NOT NULL CHECK (status IN ('created', 'pending', 'success', 'failed', 'refunded', 'partially_refunded', 'hash_mismatch')),
+        provider TEXT NOT NULL DEFAULT 'payu_sandbox',
+        product_info TEXT NOT NULL,
+        customer_name TEXT NOT NULL,
+        customer_email TEXT NOT NULL,
+        customer_phone TEXT NOT NULL DEFAULT '',
+        failure_reason TEXT,
+        raw_request_json TEXT NOT NULL DEFAULT '{}',
+        raw_response_json TEXT NOT NULL DEFAULT '{}',
+        timeline_json TEXT NOT NULL DEFAULT '[]',
+        verified_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_refunds (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL REFERENCES qp_transactions(id) ON DELETE CASCADE,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        refund_token TEXT NOT NULL UNIQUE,
+        mihpayid TEXT,
+        amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+        status TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'processed', 'failed')),
+        reason TEXT NOT NULL,
+        raw_response_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_settlements (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        settlement_ref TEXT NOT NULL UNIQUE,
+        cycle_type TEXT NOT NULL CHECK (cycle_type IN ('T+0', 'T+1')),
+        gross_paise INTEGER NOT NULL CHECK (gross_paise >= 0),
+        fee_paise INTEGER NOT NULL CHECK (fee_paise >= 0),
+        expected_paise INTEGER NOT NULL CHECK (expected_paise >= 0),
+        settled_paise INTEGER NOT NULL CHECK (settled_paise >= 0),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'processing', 'processed')),
+        payout_date TEXT NOT NULL,
+        is_simulated INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_payment_links (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        code TEXT NOT NULL UNIQUE,
+        amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+        description TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'created' CHECK (status IN ('created', 'pending', 'success', 'failed')),
+        expires_at TEXT NOT NULL,
+        txnid TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_contacts (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'vendor',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_fund_accounts (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES qp_contacts(id) ON DELETE CASCADE,
+        account_type TEXT NOT NULL CHECK (account_type IN ('bank_account', 'vpa')),
+        masked_account TEXT NOT NULL,
+        ifsc TEXT,
+        vpa TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_payouts (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        fund_account_id TEXT NOT NULL REFERENCES qp_fund_accounts(id) ON DELETE CASCADE,
+        amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+        mode TEXT NOT NULL DEFAULT 'IMPS',
+        purpose TEXT NOT NULL DEFAULT 'vendor_payout',
+        status TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'processed', 'reversed')),
+        utr TEXT,
+        failure_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_webhook_events (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        event_key TEXT NOT NULL UNIQUE,
+        event_type TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        signature_valid INTEGER NOT NULL DEFAULT 1,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        processed_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_routing_rules (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 1,
+        method TEXT NOT NULL,
+        min_amount_paise INTEGER NOT NULL DEFAULT 0,
+        max_amount_paise INTEGER NOT NULL DEFAULT 100000000,
+        primary_provider TEXT NOT NULL,
+        fallback_provider TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS qp_provider_configs (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES qp_merchants(id) ON DELETE CASCADE,
+        provider_code TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        simulated_outage INTEGER NOT NULL DEFAULT 0,
+        priority INTEGER NOT NULL DEFAULT 1,
+        fee_bps INTEGER NOT NULL DEFAULT 175,
+        avg_latency_ms INTEGER NOT NULL DEFAULT 220,
+        success_rate REAL NOT NULL DEFAULT 97.5,
+        notes TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        UNIQUE (merchant_id, provider_code)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_qp_txns_created ON qp_transactions(merchant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_qp_txns_status ON qp_transactions(merchant_id, status);
+      CREATE INDEX IF NOT EXISTS idx_qp_txns_method ON qp_transactions(merchant_id, method);
+      CREATE INDEX IF NOT EXISTS idx_qp_txns_mihpayid ON qp_transactions(mihpayid);
+      CREATE INDEX IF NOT EXISTS idx_qp_refunds_txn ON qp_refunds(transaction_id);
+      CREATE INDEX IF NOT EXISTS idx_qp_settlements_date ON qp_settlements(merchant_id, payout_date DESC);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

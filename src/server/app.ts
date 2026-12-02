@@ -10,6 +10,7 @@ import { onboardingRouter } from './routes/onboardingRoutes.ts';
 import { opsRouter } from './routes/opsRoutes.ts';
 import { providerMgmtRouter } from './routes/providerMgmtRoutes.ts';
 import { publicRouter } from './routes/publicRoutes.ts';
+import { v1Router } from './routes/v1Routes.ts';
 
 export function createApp() {
   const app = express();
@@ -33,6 +34,7 @@ export function createApp() {
   });
 
   app.use('/api', globalApiLimiter);
+  app.use('/api', v1Router);
   app.use('/api', publicRouter);
   app.use('/api', authRouter);
   app.use('/api', merchantRouter);

@@ -7,11 +7,13 @@ import { createApp } from './src/server/app.ts';
 import { getDb } from './src/server/db/client.ts';
 import { runMigrations } from './src/server/db/migrations.ts';
 import { seedDatabase } from './src/server/db/seed.ts';
+import { seedQuickPayV1 } from './src/server/db/seedV1.ts';
 
 async function startServer() {
   const db = getDb();
   runMigrations(db);
   seedDatabase(db);
+  seedQuickPayV1(db);
 
   const app = createApp();
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist'));
