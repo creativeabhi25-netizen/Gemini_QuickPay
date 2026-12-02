@@ -2,13 +2,23 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeftRight,
+  Bell,
+  Briefcase,
   Building2,
+  ClipboardCheck,
   ClipboardList,
+  DollarSign,
+  FolderLock,
   Inbox,
+  Landmark,
   LayoutDashboard,
+  Link2,
   LogOut,
+  Menu,
   Plus,
+  Scale,
   Users,
+  X,
 } from 'lucide-react';
 import { ApiError, apiClient } from '../../lib/api.ts';
 import {
@@ -31,8 +41,45 @@ import {
   ModalPanel,
   StatusText,
 } from '../../components/ui/Primitives.tsx';
+import {
+  ExecutiveDashboardView,
+  NotificationsCenterView,
+  OpsCommandCenterView,
+} from './AdminExecutiveAndOpsView.tsx';
+import { AdminCrmView, AdminOnboardingKycView } from './AdminCrmAndOnboardingView.tsx';
+import { AdminMappingsView, AdminProvidersView } from './AdminProvidersAndMappingsView.tsx';
+import {
+  AdminCommercialsView,
+  AdminDisputesAndReconView,
+  AdminVaultAndReportsView,
+} from './AdminFinanceAndReportsView.tsx';
 
-type AdminTab = 'overview' | 'merchants' | 'transactions' | 'users' | 'audit' | 'leads';
+type AdminTab =
+  | 'executive'
+  | 'ops_center'
+  | 'crm'
+  | 'onboarding'
+  | 'merchants'
+  | 'providers'
+  | 'mappings'
+  | 'transactions'
+  | 'disputes_recon'
+  | 'commercials'
+  | 'vault_reports'
+  | 'users'
+  | 'audit'
+  | 'notifications'
+  | 'leads';
+
+interface NavGroup {
+  heading: string;
+  items: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    visible: boolean;
+  }>;
+}
 
 export function AdminConsoleView({
   onNavigate,
@@ -41,22 +88,10 @@ export function AdminConsoleView({
   onNavigate: (path: string) => void;
   onInspectMerchant: (merchantId: string, merchantName: string) => void;
 }) {
-  const { user, token, logout } = useAuth();
-  const [tab, setTab] = useState<AdminTab>('overview');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const { user, token, logout, hasPermission } = useAuth();
+  const [tab, setTab] = useState<AdminTab>('executive');
+  const [mobileOpen, setMobileOpen] = useState(false);
 
-  const [overview, setOverview] = useState<{
-    merchants: Record<string, number>;
-    transactions: Record<string, number>;
-    providerSummary: Array<{
-      provider_code: string;
-      txn_count: number;
-      succeeded_count: number;
-      volume_minor: number;
-    }>;
-  } | null>(null);
   const [merchants, setMerchants] = useState<MerchantSummary[]>([]);
   const [txns, setTxns] = useState<TransactionRecord[]>([]);
   const [users, setUsers] = useState<
@@ -77,57 +112,112 @@ export function AdminConsoleView({
     inquiries: Array<Record<string, string>>;
   }>({ requests: [], inquiries: [] });
 
+  const [tabLoading, setTabLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
   const [showOnboard, setShowOnboard] = useState(false);
   const [orgName, setOrgName] = useState('');
   const [merchantName, setMerchantName] = useState('');
   const [businessType, setBusinessType] = useState('D2C Brand & E-Commerce');
   const [supportEmail, setSupportEmail] = useState('');
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadCoreData = useCallback(async () => {
+    if (!token || !user?.isPlatformAdmin) return;
     setError(null);
-    try {
-      const [ov, mer, tx, us, aud, ld] = await Promise.all([
-        apiClient.get<NonNullable<typeof overview>>('/api/admin/overview', token),
-        apiClient.get<{ merchants: MerchantSummary[] }>('/api/admin/merchants', token),
-        apiClient.get<{ transactions: TransactionRecord[] }>('/api/admin/transactions', token),
-        apiClient.get<{ users: typeof users }>('/api/admin/users', token),
-        apiClient.get<{ logs: AuditLogRecord[] }>('/api/admin/audit-logs', token),
-        apiClient.get<typeof leads>('/api/admin/early-access', token),
-      ]);
-      setOverview(ov);
-      setMerchants(mer.merchants);
-      setTxns(tx.transactions);
-      setUsers(us.users);
-      setAuditLogs(aud.logs);
-      setLeads(ld);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load admin console.');
-    } finally {
-      setLoading(false);
+    if (['merchants', 'transactions', 'users', 'audit', 'leads'].includes(tab)) {
+      setTabLoading(true);
     }
-  }, [token]);
+    try {
+      const merRes = await apiClient.get<{ merchants: MerchantSummary[] }>('/api/admin/merchants', token);
+      setMerchants(merRes.merchants);
+
+      if (tab === 'transactions') {
+        const tx = await apiClient.get<{ transactions: TransactionRecord[] }>('/api/admin/transactions', token);
+        setTxns(tx.transactions);
+      } else if (tab === 'users') {
+        const us = await apiClient.get<{ users: typeof users }>('/api/admin/users', token);
+        setUsers(us.users);
+      } else if (tab === 'audit') {
+        const aud = await apiClient.get<{ logs: AuditLogRecord[] }>('/api/admin/audit-logs', token);
+        setAuditLogs(aud.logs);
+      } else if (tab === 'leads') {
+        const ld = await apiClient.get<typeof leads>('/api/admin/early-access', token);
+        setLeads(ld);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to load requested section.');
+    } finally {
+      setTabLoading(false);
+    }
+  }, [token, user?.isPlatformAdmin, tab]);
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    loadCoreData();
+  }, [loadCoreData]);
 
   if (!user || !user.isPlatformAdmin) {
     return (
       <div className="max-w-lg mx-auto p-10">
         <ErrorState
-          message="Platform Administrator credentials are required to access this console."
+          message="Platform Team credentials are required to access the Internal Business Console."
           onRetry={() => onNavigate('/login')}
         />
       </div>
     );
   }
 
+  const canWriteOnboarding = hasPermission('onboarding:write');
+  const canManageUsers = hasPermission('users:write') || user.roleCode === 'super_admin';
+
+  const navGroups: NavGroup[] = [
+    {
+      heading: 'Executive & Ops',
+      items: [
+        { id: 'executive', label: 'Executive Dashboard', icon: LayoutDashboard, visible: true },
+        { id: 'ops_center', label: 'Ops Command Center', icon: Activity, visible: hasPermission('ops:read') },
+        { id: 'notifications', label: 'Notifications', icon: Bell, visible: true },
+      ],
+    },
+    {
+      heading: 'Merchants & Pipeline',
+      items: [
+        { id: 'crm', label: 'Acquisition CRM (19)', icon: Briefcase, visible: hasPermission('crm:read') },
+        { id: 'onboarding', label: 'Onboarding & KYC', icon: ClipboardCheck, visible: hasPermission('onboarding:read') },
+        { id: 'merchants', label: 'Merchant Tenants', icon: Building2, visible: true },
+        { id: 'leads', label: 'Web Inquiries', icon: Inbox, visible: hasPermission('crm:read') || hasPermission('ops:read') },
+      ],
+    },
+    {
+      heading: 'Providers & Routing',
+      items: [
+        { id: 'providers', label: 'Providers & Vault (17)', icon: Landmark, visible: hasPermission('providers:read') },
+        { id: 'mappings', label: 'Merchant Mappings', icon: Link2, visible: hasPermission('providers:read') },
+      ],
+    },
+    {
+      heading: 'Finance & Governance',
+      items: [
+        { id: 'transactions', label: 'All Sandbox Txns', icon: ArrowLeftRight, visible: hasPermission('ops:read') || hasPermission('finance:read') || hasPermission('audit:read') },
+        { id: 'disputes_recon', label: 'Disputes & Recon CSV', icon: Scale, visible: hasPermission('finance:read') },
+        { id: 'commercials', label: 'Commercials & Revenue', icon: DollarSign, visible: hasPermission('commercials:read') },
+        { id: 'vault_reports', label: 'Vault & 15 Reports', icon: FolderLock, visible: hasPermission('finance:read') || hasPermission('ops:read') || hasPermission('audit:read') || hasPermission('crm:read') },
+      ],
+    },
+    {
+      heading: 'Security & Roles',
+      items: [
+        { id: 'users', label: 'Users & RBAC', icon: Users, visible: hasPermission('users:read') || hasPermission('audit:read') },
+        { id: 'audit', label: 'Audit Logs', icon: ClipboardList, visible: hasPermission('audit:read') },
+      ],
+    },
+  ];
+
   const updateMerchantStatus = async (id: string, onboardingStatus: OnboardingStatus) => {
     try {
       await apiClient.patch(`/api/admin/merchants/${id}`, { onboardingStatus }, token);
       setFeedback(`Updated merchant status to ${onboardingStatus}.`);
-      loadAll();
+      loadCoreData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update merchant.');
     }
@@ -137,7 +227,7 @@ export function AdminConsoleView({
     try {
       await apiClient.patch(`/api/admin/users/${id}`, { status }, token);
       setFeedback(`Updated user account status to ${status}.`);
-      loadAll();
+      loadCoreData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update user.');
     }
@@ -156,215 +246,174 @@ export function AdminConsoleView({
       setMerchantName('');
       setSupportEmail('');
       setFeedback('Onboarded new merchant sandbox tenant.');
-      loadAll();
+      loadCoreData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Onboarding failed.');
     }
   };
 
-  const navItems: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard },
-    { id: 'merchants', label: 'Merchants & Onboarding', icon: Building2 },
-    { id: 'transactions', label: 'Sandbox Transactions', icon: ArrowLeftRight },
-    { id: 'users', label: 'Users & Roles', icon: Users },
-    { id: 'audit', label: 'Audit Logs', icon: ClipboardList },
-    { id: 'leads', label: 'Early Access & Inquiries', icon: Inbox },
-  ];
+  const firstMerchant = merchants[0];
+
+  const sidebarBody = (
+    <div className="flex flex-col h-full bg-[#121513] text-[#F9F8F4]">
+      <div className="h-16 px-5 border-b border-[#F9F8F4]/10 flex items-center justify-between shrink-0">
+        <button
+          type="button"
+          onClick={() => onNavigate('/')}
+          className="font-display text-base font-bold tracking-tight"
+        >
+          QUICKPAY
+        </button>
+        <span className="font-mono text-[11px] text-[#C8F550]">BUSINESS</span>
+      </div>
+
+      <div className="px-5 py-3.5 border-b border-[#F9F8F4]/10 text-xs shrink-0">
+        <p className="font-medium truncate">{user.fullName}</p>
+        <p className="text-[#F9F8F4]/60 mt-0.5 truncate">{formatRoleLabel(user.roleCode)}</p>
+      </div>
+
+      <nav aria-label="Internal Business Console Navigation" className="flex-1 overflow-y-auto py-3 px-3 space-y-4">
+        {navGroups.map((group) => {
+          const visibleItems = group.items.filter((i) => i.visible);
+          if (visibleItems.length === 0) return null;
+          return (
+            <div key={group.heading} className="space-y-0.5">
+              <p className="px-3 pb-1 font-mono text-[10px] uppercase tracking-wider text-[#F9F8F4]/45">
+                {group.heading}
+              </p>
+              {visibleItems.map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setTab(item.id);
+                      setMobileOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-left transition-colors ${
+                      active
+                        ? 'bg-[#C8F550] text-[#0F2A1E]'
+                        : 'text-[#F9F8F4]/80 hover:bg-[#1E2420]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
+      </nav>
+
+      <div className="p-3 border-t border-[#F9F8F4]/10 space-y-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() =>
+            onInspectMerchant(
+              firstMerchant?.id || 'mer_verve_d2c',
+              firstMerchant?.name || 'Verve Retail D2C (Demo)'
+            )
+          }
+          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium bg-[#0F2A1E] text-[#C8F550]"
+        >
+          <Activity className="w-3.5 h-3.5" />
+          <span>Inspect Merchant Portal</span>
+        </button>
+        <button
+          type="button"
+          onClick={async () => {
+            await logout();
+            onNavigate('/');
+          }}
+          className="w-full flex items-center gap-2 px-3 py-2 text-xs text-[#F9F8F4]/80 hover:bg-[#1E2420]"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>Sign Out</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="min-h-screen flex bg-[#F9F8F4] text-[#171B18]">
-      <aside className="hidden lg:flex w-64 shrink-0 flex-col bg-[#121513] text-[#F9F8F4] sticky top-0 h-screen">
-        <div className="h-16 px-5 border-b border-[#F9F8F4]/10 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => onNavigate('/')}
-            className="font-display text-base font-bold tracking-tight"
-          >
-            QUICKPAY
-          </button>
-          <span className="font-mono text-[11px] text-[#C8F550]">ADMIN</span>
-        </div>
-
-        <div className="px-5 py-4 border-b border-[#F9F8F4]/10 text-xs">
-          <p className="font-medium truncate">{user.fullName}</p>
-          <p className="text-[#F9F8F4]/60 mt-0.5">{formatRoleLabel(user.roleCode)}</p>
-        </div>
-
-        <nav className="flex-1 py-3 px-3 space-y-0.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-left transition-colors ${
-                  active
-                    ? 'bg-[#C8F550] text-[#0F2A1E]'
-                    : 'text-[#F9F8F4]/80 hover:bg-[#1E2420]'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-3 border-t border-[#F9F8F4]/10 space-y-1.5">
-          <button
-            type="button"
-            onClick={() => onInspectMerchant('mer_verve_d2c', 'Verve Retail D2C (Demo)')}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium bg-[#0F2A1E] text-[#C8F550]"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Open Merchant Console</span>
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await logout();
-              onNavigate('/');
-            }}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-[#F9F8F4]/80 hover:bg-[#1E2420]"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
-          </button>
-        </div>
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+        {sidebarBody}
       </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-64 h-full">{sidebarBody}</div>
+          <div className="flex-1 bg-[#121513]/50" onClick={() => setMobileOpen(false)} aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            aria-label="Close sidebar"
+            className="absolute top-4 right-4 p-2 bg-[#FCFCF9] text-[#171B18]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="h-16 bg-[#FCFCF9] border-b border-[#E4E1D6] px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-4 overflow-x-auto">
-            <span className="font-display text-sm font-semibold text-[#171B18] whitespace-nowrap">
-              Platform Administration
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+              className="lg:hidden p-2 border border-[#E4E1D6] text-[#171B18]"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <span className="font-display text-sm font-semibold text-[#171B18] truncate">
+              QUICKPAY Internal Business Console
             </span>
-            <div className="flex lg:hidden items-center gap-1">
-              {navItems.map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  onClick={() => setTab(n.id)}
-                  className={`px-2.5 py-1 text-xs whitespace-nowrap ${
-                    tab === n.id ? 'bg-[#0F2A1E] text-[#F9F8F4]' : 'text-[#5E6760]'
-                  }`}
-                >
-                  {n.label}
-                </button>
-              ))}
-            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowOnboard(true)}
-            className="px-3.5 py-2 text-xs font-semibold bg-[#0F2A1E] text-[#F9F8F4] inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Onboard Merchant</span>
-          </button>
+          {canWriteOnboarding && (
+            <button
+              type="button"
+              onClick={() => setShowOnboard(true)}
+              className="px-3.5 py-2 text-xs font-semibold bg-[#0F2A1E] text-[#F9F8F4] inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Provision Merchant</span>
+            </button>
+          )}
         </header>
 
-        <main className="flex-1 p-6 lg:p-8 max-w-[1280px] w-full mx-auto space-y-6">
+        <main className="flex-1 p-6 lg:p-8 max-w-[1320px] w-full mx-auto space-y-6">
           {error && <FeedbackBanner type="error" message={error} onDismiss={() => setError(null)} />}
           {feedback && (
             <FeedbackBanner type="success" message={feedback} onDismiss={() => setFeedback(null)} />
           )}
 
-          {loading ? (
-            <LoadingState label="Loading platform telemetry..." />
-          ) : (
-            <>
-              {tab === 'overview' && overview && (
-                <div className="space-y-8">
-                  <div>
-                    <h1 className="font-display text-2xl font-bold text-[#171B18]">
-                      Platform Operational Overview
-                    </h1>
-                    <p className="text-xs text-[#5E6760] mt-1">
-                      Aggregate sandbox metrics across all onboarded merchant tenants
-                    </p>
-                  </div>
+          {tab === 'executive' && <ExecutiveDashboardView onInspectMerchant={onInspectMerchant} />}
+          {tab === 'ops_center' && <OpsCommandCenterView />}
+          {tab === 'notifications' && <NotificationsCenterView />}
+          {tab === 'crm' && <AdminCrmView />}
+          {tab === 'onboarding' && <AdminOnboardingKycView />}
+          {tab === 'providers' && <AdminProvidersView />}
+          {tab === 'mappings' && <AdminMappingsView />}
+          {tab === 'disputes_recon' && <AdminDisputesAndReconView />}
+          {tab === 'commercials' && <AdminCommercialsView />}
+          {tab === 'vault_reports' && <AdminVaultAndReportsView />}
 
-                  <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#E4E1D6] bg-[#FCFCF9] divide-y lg:divide-y-0 lg:divide-x divide-[#E4E1D6]">
-                    <div className="p-5">
-                      <p className="text-xs text-[#5E6760]">Onboarded Merchants</p>
-                      <p className="font-mono text-2xl font-semibold tabular-nums mt-1">
-                        {overview.merchants.total_merchants}
-                      </p>
-                      <p className="text-xs text-[#0F2A1E] mt-1">
-                        {overview.merchants.active_merchants} sandbox active
-                      </p>
-                    </div>
-                    <div className="p-5">
-                      <p className="text-xs text-[#5E6760]">Platform Sandbox Volume</p>
-                      <p className="font-mono text-2xl font-semibold tabular-nums mt-1">
-                        {formatMinorCurrency(overview.transactions.total_volume_minor)}
-                      </p>
-                      <p className="text-xs text-[#5E6760] mt-1">Simulated demo data</p>
-                    </div>
-                    <div className="p-5">
-                      <p className="text-xs text-[#5E6760]">Total Sandbox Txns</p>
-                      <p className="font-mono text-2xl font-semibold tabular-nums mt-1">
-                        {overview.transactions.total_txns}
-                      </p>
-                      <p className="text-xs text-[#5E6760] mt-1">
-                        {overview.transactions.succeeded_txns} succeeded ·{' '}
-                        {overview.transactions.failed_txns} failed
-                      </p>
-                    </div>
-                    <div className="p-5">
-                      <p className="text-xs text-[#5E6760]">Early Access Queue</p>
-                      <p className="font-mono text-2xl font-semibold tabular-nums mt-1">
-                        {leads.requests.length}
-                      </p>
-                      <p className="text-xs text-[#5E6760] mt-1">
-                        {leads.inquiries.length} contact inquiries
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="border border-[#E4E1D6] bg-[#FCFCF9] overflow-x-auto">
-                    <div className="px-5 py-4 border-b border-[#E4E1D6]">
-                      <h2 className="font-display text-base font-semibold">
-                        Sandbox Adapter Distribution
-                      </h2>
-                    </div>
-                    <table className="w-full text-left border-collapse text-sm">
-                      <thead>
-                        <tr className="border-b border-[#E4E1D6] text-xs text-[#5E6760]">
-                          <th className="py-3 px-5 font-medium">Provider Adapter</th>
-                          <th className="py-3 px-5 font-medium text-right">Txns</th>
-                          <th className="py-3 px-5 font-medium text-right">Succeeded</th>
-                          <th className="py-3 px-5 font-medium text-right">Sandbox Volume</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#F1EFE8]">
-                        {overview.providerSummary.map((p) => (
-                          <tr key={p.provider_code}>
-                            <td className="py-3 px-5 font-medium">
-                              {formatProviderName(p.provider_code)}
-                            </td>
-                            <td className="py-3 px-5 font-mono text-right tabular-nums">
-                              {p.txn_count}
-                            </td>
-                            <td className="py-3 px-5 font-mono text-right tabular-nums">
-                              {p.succeeded_count}
-                            </td>
-                            <td className="py-3 px-5 font-mono text-right tabular-nums">
-                              {formatMinorCurrency(p.volume_minor)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+          {tab === 'merchants' && (
+            tabLoading ? (
+              <LoadingState label="Loading merchant tenants..." />
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[#171B18]">Merchant Tenants</h1>
+                  <p className="text-xs text-[#5E6760] mt-1">
+                    Isolated sandbox merchant accounts and onboarding states
+                  </p>
                 </div>
-              )}
-
-              {tab === 'merchants' && (
                 <div className="border border-[#E4E1D6] bg-[#FCFCF9] overflow-x-auto">
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
@@ -385,8 +434,7 @@ export function AdminConsoleView({
                           </td>
                           <td className="py-3 px-4 text-xs text-[#3A423C]">{m.businessType}</td>
                           <td className="py-3 px-4 font-mono text-xs text-right tabular-nums">
-                            {formatMinorCurrency(m.totalVolumeMinor ?? 0, m.settlementCurrency)} (
-                            {m.txnCount ?? 0} txns)
+                            {formatMinorCurrency(m.totalVolumeMinor ?? 0, m.settlementCurrency)} ({m.txnCount ?? 0} txns)
                           </td>
                           <td className="py-3 px-4">
                             <StatusText status={m.onboardingStatus} />
@@ -399,27 +447,41 @@ export function AdminConsoleView({
                             >
                               Inspect Console
                             </button>
-                            <select
-                              value={m.onboardingStatus}
-                              aria-label={`Change status for ${m.name}`}
-                              onChange={(e) =>
-                                updateMerchantStatus(m.id, e.target.value as OnboardingStatus)
-                              }
-                              className="px-2 py-1 text-xs border border-[#E4E1D6] bg-[#F9F8F4]"
-                            >
-                              <option value="sandbox_active">Sandbox Active</option>
-                              <option value="pending_review">Pending Review</option>
-                              <option value="suspended">Suspended</option>
-                            </select>
+                            {canWriteOnboarding && (
+                              <select
+                                value={m.onboardingStatus}
+                                aria-label={`Change status for ${m.name}`}
+                                onChange={(e) => updateMerchantStatus(m.id, e.target.value as OnboardingStatus)}
+                                className="px-2 py-1 text-xs border border-[#E4E1D6] bg-[#F9F8F4]"
+                              >
+                                <option value="sandbox_active">Sandbox Active</option>
+                                <option value="pending_review">Pending Review</option>
+                                <option value="suspended">Suspended</option>
+                              </select>
+                            )}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              )}
+              </div>
+            )
+          )}
 
-              {tab === 'transactions' && (
+          {tab === 'transactions' && (
+            tabLoading ? (
+              <LoadingState label="Loading cross-merchant sandbox transactions..." />
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[#171B18]">
+                    All Sandbox Transactions
+                  </h1>
+                  <p className="text-xs text-[#5E6760] mt-1">
+                    Cross-tenant simulated transaction stream with provider & failure classification
+                  </p>
+                </div>
                 <div className="border border-[#E4E1D6] bg-[#FCFCF9] overflow-x-auto">
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
@@ -437,9 +499,7 @@ export function AdminConsoleView({
                         <tr key={t.id}>
                           <td className="py-3 px-4 text-xs font-medium">{t.merchantName}</td>
                           <td className="py-3 px-4 font-mono text-xs">{t.orderRef}</td>
-                          <td className="py-3 px-4 text-xs">
-                            {formatProviderName(t.providerCode)}
-                          </td>
+                          <td className="py-3 px-4 text-xs">{formatProviderName(t.providerCode)}</td>
                           <td className="py-3 px-4 font-mono text-xs text-right tabular-nums">
                             {formatMinorCurrency(t.amountMinor, t.currency)}
                           </td>
@@ -454,9 +514,18 @@ export function AdminConsoleView({
                     </tbody>
                   </table>
                 </div>
-              )}
+              </div>
+            )
+          )}
 
-              {tab === 'users' && (
+          {tab === 'users' && (
+            tabLoading ? (
+              <LoadingState label="Loading platform & merchant users..." />
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[#171B18]">Users & Roles (19 RBAC Roles)</h1>
+                </div>
                 <div className="border border-[#E4E1D6] bg-[#FCFCF9] overflow-x-auto">
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
@@ -466,9 +535,7 @@ export function AdminConsoleView({
                         <th className="py-3 px-4 font-medium">Role</th>
                         <th className="py-3 px-4 font-medium">Tenant</th>
                         <th className="py-3 px-4 font-medium">Status</th>
-                        {user.roleCode === 'super_admin' && (
-                          <th className="py-3 px-4 font-medium text-right">Action</th>
-                        )}
+                        {canManageUsers && <th className="py-3 px-4 font-medium text-right">Action</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F1EFE8]">
@@ -477,23 +544,14 @@ export function AdminConsoleView({
                           <td className="py-3 px-4 text-xs font-medium">{u.fullName}</td>
                           <td className="py-3 px-4 font-mono text-xs">{u.email}</td>
                           <td className="py-3 px-4 text-xs">{formatRoleLabel(u.roleCode)}</td>
-                          <td className="py-3 px-4 text-xs text-[#5E6760]">
-                            {u.merchantName ?? 'Platform'}
-                          </td>
-                          <td className="py-3 px-4">
-                            <StatusText status={u.status} />
-                          </td>
-                          {user.roleCode === 'super_admin' && (
+                          <td className="py-3 px-4 text-xs text-[#5E6760]">{u.merchantName ?? 'Platform'}</td>
+                          <td className="py-3 px-4"><StatusText status={u.status} /></td>
+                          {canManageUsers && (
                             <td className="py-3 px-4 text-right">
                               {u.id !== user.id && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    toggleUserStatus(
-                                      u.id,
-                                      u.status === 'disabled' ? 'active' : 'disabled'
-                                    )
-                                  }
+                                  onClick={() => toggleUserStatus(u.id, u.status === 'disabled' ? 'active' : 'disabled')}
                                   className="text-xs underline underline-offset-4 text-[#0F2A1E]"
                                 >
                                   {u.status === 'disabled' ? 'Enable' : 'Disable'}
@@ -506,9 +564,18 @@ export function AdminConsoleView({
                     </tbody>
                   </table>
                 </div>
-              )}
+              </div>
+            )
+          )}
 
-              {tab === 'audit' && (
+          {tab === 'audit' && (
+            tabLoading ? (
+              <LoadingState label="Loading immutable audit logs..." />
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-[#171B18]">Platform Audit Logs</h1>
+                </div>
                 <div className="border border-[#E4E1D6] bg-[#FCFCF9] overflow-x-auto">
                   <table className="w-full text-left border-collapse text-sm">
                     <thead>
@@ -523,136 +590,78 @@ export function AdminConsoleView({
                     <tbody className="divide-y divide-[#F1EFE8]">
                       {auditLogs.map((l) => (
                         <tr key={l.id}>
-                          <td className="py-3 px-4 font-mono text-xs text-[#5E6760] tabular-nums">
-                            {formatDateTime(l.createdAt)}
-                          </td>
+                          <td className="py-3 px-4 font-mono text-xs text-[#5E6760] tabular-nums">{formatDateTime(l.createdAt)}</td>
                           <td className="py-3 px-4 text-xs">
                             <span className="font-mono">{l.actorEmail}</span>{' '}
                             <span className="text-[#5E6760]">({l.actorRole})</span>
                           </td>
                           <td className="py-3 px-4 font-mono text-xs text-[#0F2A1E]">{l.action}</td>
-                          <td className="py-3 px-4 font-mono text-xs">
-                            {l.entityType}:{l.entityId}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-[11px] text-[#5E6760] max-w-xs truncate">
-                            {l.detailsJson}
-                          </td>
+                          <td className="py-3 px-4 font-mono text-xs">{l.entityType}:{l.entityId}</td>
+                          <td className="py-3 px-4 font-mono text-[11px] text-[#5E6760] max-w-xs truncate">{l.detailsJson}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              )}
+              </div>
+            )
+          )}
 
-              {tab === 'leads' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div className="border border-[#E4E1D6] bg-[#FCFCF9] p-5 space-y-3">
-                    <h2 className="font-display text-base font-semibold">
-                      Early Access Requests ({leads.requests.length})
-                    </h2>
-                    <div className="divide-y divide-[#F1EFE8]">
-                      {leads.requests.map((r) => (
-                        <div key={r.id} className="py-3 text-xs space-y-1">
-                          <p className="font-semibold text-[#171B18]">
-                            {r.company_name} · {r.business_segment}
-                          </p>
-                          <p className="text-[#3A423C]">
-                            {r.contact_name} ({r.work_email}) · {r.monthly_volume_band}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="border border-[#E4E1D6] bg-[#FCFCF9] p-5 space-y-3">
-                    <h2 className="font-display text-base font-semibold">
-                      Contact Inquiries ({leads.inquiries.length})
-                    </h2>
-                    <div className="divide-y divide-[#F1EFE8]">
-                      {leads.inquiries.map((q) => (
-                        <div key={q.id} className="py-3 text-xs space-y-1">
-                          <p className="font-semibold text-[#171B18]">
-                            {q.company_name} · {q.topic}
-                          </p>
-                          <p className="text-[#3A423C]">
-                            {q.full_name} ({q.work_email})
-                          </p>
-                          <p className="text-[#5E6760]">{q.message}</p>
-                        </div>
-                      ))}
-                    </div>
+          {tab === 'leads' && (
+            tabLoading ? (
+              <LoadingState label="Loading website inquiries..." />
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="border border-[#E4E1D6] bg-[#FCFCF9] p-5 space-y-3">
+                  <h2 className="font-display text-base font-semibold">Early Access Requests ({leads.requests.length})</h2>
+                  <div className="divide-y divide-[#F1EFE8]">
+                    {leads.requests.map((r) => (
+                      <div key={r.id} className="py-3 text-xs space-y-1">
+                        <p className="font-semibold text-[#171B18]">{r.company_name} · {r.business_segment}</p>
+                        <p className="text-[#3A423C]">{r.contact_name} ({r.work_email}) · {r.monthly_volume_band}</p>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              )}
-            </>
+                <div className="border border-[#E4E1D6] bg-[#FCFCF9] p-5 space-y-3">
+                  <h2 className="font-display text-base font-semibold">Contact Inquiries ({leads.inquiries.length})</h2>
+                  <div className="divide-y divide-[#F1EFE8]">
+                    {leads.inquiries.map((q) => (
+                      <div key={q.id} className="py-3 text-xs space-y-1">
+                        <p className="font-semibold text-[#171B18]">{q.company_name} · {q.topic}</p>
+                        <p className="text-[#3A423C]">{q.full_name} ({q.work_email})</p>
+                        <p className="text-[#5E6760]">{q.message}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )
           )}
         </main>
       </div>
 
-      <ModalPanel
-        open={showOnboard}
-        onClose={() => setShowOnboard(false)}
-        title="Onboard New Merchant Sandbox"
-      >
+      <ModalPanel open={showOnboard} onClose={() => setShowOnboard(false)} title="Provision New Merchant Sandbox">
         <form onSubmit={onboardMerchant} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-[#3A423C] mb-1">
-              Organisation Name *
-            </label>
-            <input
-              required
-              value={orgName}
-              onChange={(e) => setOrgName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]"
-            />
+            <label className="block text-xs font-medium text-[#3A423C] mb-1">Organisation Name *</label>
+            <input required value={orgName} onChange={(e) => setOrgName(e.target.value)} className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#3A423C] mb-1">
-              Merchant Workspace Name *
-            </label>
-            <input
-              required
-              value={merchantName}
-              onChange={(e) => setMerchantName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]"
-            />
+            <label className="block text-xs font-medium text-[#3A423C] mb-1">Merchant Workspace Name *</label>
+            <input required value={merchantName} onChange={(e) => setMerchantName(e.target.value)} className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#3A423C] mb-1">
-              Business Segment
-            </label>
-            <input
-              required
-              value={businessType}
-              onChange={(e) => setBusinessType(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]"
-            />
+            <label className="block text-xs font-medium text-[#3A423C] mb-1">Business Segment</label>
+            <input required value={businessType} onChange={(e) => setBusinessType(e.target.value)} className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]" />
           </div>
           <div>
-            <label className="block text-xs font-medium text-[#3A423C] mb-1">
-              Support Email *
-            </label>
-            <input
-              type="email"
-              required
-              value={supportEmail}
-              onChange={(e) => setSupportEmail(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]"
-            />
+            <label className="block text-xs font-medium text-[#3A423C] mb-1">Support Email *</label>
+            <input type="email" required value={supportEmail} onChange={(e) => setSupportEmail(e.target.value)} className="w-full px-3 py-2 text-sm border border-[#E4E1D6] bg-[#F9F8F4]" />
           </div>
           <div className="pt-2 flex justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => setShowOnboard(false)}
-              className="px-4 py-2 text-xs border border-[#E4E1D6]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 text-xs font-semibold bg-[#0F2A1E] text-[#F9F8F4]"
-            >
-              Provision Merchant
-            </button>
+            <button type="button" onClick={() => setShowOnboard(false)} className="px-4 py-2 text-xs border border-[#E4E1D6]">Cancel</button>
+            <button type="submit" className="px-5 py-2 text-xs font-semibold bg-[#0F2A1E] text-[#F9F8F4]">Provision Merchant</button>
           </div>
         </form>
       </ModalPanel>

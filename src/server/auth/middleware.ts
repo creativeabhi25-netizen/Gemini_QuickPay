@@ -1,11 +1,20 @@
 import type { NextFunction, Request, Response } from 'express';
 import { getDb } from '../db/client.ts';
-import type { AuthUser, RoleCode } from '../../shared/types.ts';
+import {
+  type AuthUser,
+  PLATFORM_ROLE_CODES,
+  type PlatformRoleCode,
+  type RoleCode,
+} from '../../shared/types.ts';
 import { hashToken } from './crypto.ts';
 
 export interface AuthenticatedRequest extends Request {
   user?: AuthUser;
   sessionTokenHash?: string;
+}
+
+export function isPlatformRole(roleCode: RoleCode): boolean {
+  return PLATFORM_ROLE_CODES.includes(roleCode as PlatformRoleCode);
 }
 
 export function getPermissionsForRole(roleCode: RoleCode): string[] {
@@ -58,6 +67,8 @@ export function resolveUserFromToken(rawToken: string): { user: AuthUser; tokenH
   }
 
   const permissions = getPermissionsForRole(row.role_code);
+  const platformUser = row.is_platform_admin === 1 && isPlatformRole(row.role_code);
+
   return {
     tokenHash,
     user: {
@@ -65,7 +76,7 @@ export function resolveUserFromToken(rawToken: string): { user: AuthUser; tokenH
       email: row.email,
       fullName: row.full_name,
       roleCode: row.role_code,
-      isPlatformAdmin: row.is_platform_admin === 1 && (row.role_code === 'super_admin' || row.role_code === 'ops_admin'),
+      isPlatformAdmin: platformUser,
       merchantId: row.merchant_id,
       merchantName: row.merchant_name,
       merchantCode: row.merchant_code,
@@ -114,6 +125,22 @@ export function requirePermission(permission: string) {
   };
 }
 
+export function requireAnyPermission(permissions: string[]) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!permissions.some((perm) => req.user!.permissions.includes(perm))) {
+      res.status(403).json({
+        error: `Access denied. Missing one of required permissions: ${permissions.join(', ')}`,
+      });
+      return;
+    }
+    next();
+  };
+}
+
 export function requirePlatformAdmin(
   req: AuthenticatedRequest,
   res: Response,
@@ -123,8 +150,8 @@ export function requirePlatformAdmin(
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  if (!req.user.isPlatformAdmin || !['super_admin', 'ops_admin'].includes(req.user.roleCode)) {
-    res.status(403).json({ error: 'Platform administrator privileges required.' });
+  if (!req.user.isPlatformAdmin || !isPlatformRole(req.user.roleCode)) {
+    res.status(403).json({ error: 'QUICKPAY internal console privileges required.' });
     return;
   }
   next();
@@ -134,8 +161,7 @@ export function requirePlatformAdmin(
  * Enforces strict tenant isolation:
  * - Merchant-scoped users can ONLY access their own authenticated merchantId.
  *   Any attempt to specify a different ?merchantId= returns 403 Forbidden.
- * - Platform admins may optionally inspect a specific merchantId via query/header,
- *   or default to their selected merchant if any.
+ * - Authorized platform roles may optionally inspect a specific merchantId via query/header.
  */
 export function resolveScopedMerchantId(
   req: AuthenticatedRequest,

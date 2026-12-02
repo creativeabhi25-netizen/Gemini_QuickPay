@@ -51,16 +51,78 @@ export function StatusText({ status }: { status: string }) {
   let label = status.replace(/_/g, ' ');
 
   if (
-    ['captured', 'succeeded', 'operational', 'matched', 'delivered', 'verified', 'settled', 'active', 'sandbox_active'].includes(
-      norm
-    )
+    [
+      'captured',
+      'succeeded',
+      'operational',
+      'matched',
+      'delivered',
+      'verified',
+      'settled',
+      'active',
+      'sandbox_active',
+      'approved',
+      'accepted',
+      'won',
+      'resolved',
+      'production_ready',
+      'enabled',
+      'clean_simulated',
+      'reversed',
+      'closed',
+    ].includes(norm)
   ) {
     colorClass = 'text-[#0F2A1E] font-medium';
     markColor = 'bg-[#16A34A]';
-  } else if (['degraded', 'processing', 'pending', 'pending_review', 'partially_refunded', 'scheduled', 'in_review'].includes(norm)) {
+  } else if (
+    [
+      'degraded',
+      'processing',
+      'pending',
+      'pending_review',
+      'partially_refunded',
+      'scheduled',
+      'in_review',
+      'submitted',
+      'under_review',
+      'changes_requested',
+      'reupload_required',
+      'investigating',
+      'acknowledged',
+      'sandbox_testing',
+      'uat',
+      'uat_passed',
+      'sandbox_configured',
+      'pending_approval',
+      'evidence_requested',
+      'evidence_submitted',
+      'under_provider_review',
+      'high',
+      'strategic',
+      'draft',
+    ].includes(norm)
+  ) {
     colorClass = 'text-[#854D0E] font-medium';
     markColor = 'bg-[#D97706]';
-  } else if (['failed', 'down', 'variance', 'disputed', 'suspended', 'revoked', 'disabled'].includes(norm)) {
+  } else if (
+    [
+      'failed',
+      'down',
+      'variance',
+      'disputed',
+      'suspended',
+      'revoked',
+      'disabled',
+      'rejected',
+      'lost',
+      'expired',
+      'escalated',
+      'critical',
+      'open',
+      'not_integrated',
+      'unsupported',
+    ].includes(norm)
+  ) {
     colorClass = 'text-[#991B1B] font-medium';
     markColor = 'bg-[#DC2626]';
   }

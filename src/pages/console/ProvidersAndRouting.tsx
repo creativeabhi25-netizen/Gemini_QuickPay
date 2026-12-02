@@ -21,6 +21,7 @@ import {
   ModalPanel,
   StatusText,
 } from '../../components/ui/Primitives.tsx';
+import { MerchantProviderConnectionsTable } from './MerchantOnboardingAndDisputesView.tsx';
 
 export function ProvidersView({
   merchantIdQuery,
@@ -171,7 +172,7 @@ export function ProvidersView({
                     }
                     className="px-3 py-2 text-xs font-mono border border-[#E4E1D6] bg-[#F9F8F4]"
                   >
-                    {[1, 2, 3, 4].map((r) => (
+                    {[1, 2, 3, 4, 5, 6].map((r) => (
                       <option key={r} value={r}>
                         Priority #{r}
                       </option>
@@ -183,6 +184,8 @@ export function ProvidersView({
           );
         })}
       </div>
+
+      <MerchantProviderConnectionsTable merchantIdQuery={merchantIdQuery} />
     </div>
   );
 }
@@ -706,6 +709,7 @@ export function RoutingView({
                 <option value="razorpay">Razorpay</option>
                 <option value="payu">PayU</option>
                 <option value="cashfree">Cashfree</option>
+                <option value="paytm">Paytm</option>
                 <option value="stripe">Stripe</option>
               </select>
             </div>
@@ -723,6 +727,7 @@ export function RoutingView({
                 <option value="razorpay">Razorpay</option>
                 <option value="payu">PayU</option>
                 <option value="cashfree">Cashfree</option>
+                <option value="paytm">Paytm</option>
                 <option value="stripe">Stripe</option>
               </select>
             </div>

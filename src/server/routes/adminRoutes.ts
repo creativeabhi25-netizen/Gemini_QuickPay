@@ -6,6 +6,7 @@ import { generateSecretHex, provisionDefaultProvidersForMerchant } from '../db/s
 import {
   type AuthenticatedRequest,
   requireAuth,
+  requirePermission,
   requirePlatformAdmin,
 } from '../auth/middleware.ts';
 import { writeAuditLog } from '../services/auditService.ts';
@@ -92,7 +93,7 @@ adminRouter.get('/admin/merchants', (_req, res) => {
   });
 });
 
-adminRouter.post('/admin/merchants', (req: AuthenticatedRequest, res) => {
+adminRouter.post('/admin/merchants', requirePermission('onboarding:write'), (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     organisationName: z.string().trim().min(2).max(120),
     merchantName: z.string().trim().min(2).max(120),
@@ -159,7 +160,7 @@ adminRouter.post('/admin/merchants', (req: AuthenticatedRequest, res) => {
   res.status(201).json({ id: merchantId, merchantCode: code });
 });
 
-adminRouter.patch('/admin/merchants/:id', (req: AuthenticatedRequest, res) => {
+adminRouter.patch('/admin/merchants/:id', requirePermission('kyc:approve'), (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     onboardingStatus: z.enum(['pending_review', 'sandbox_active', 'suspended']).optional(),
     sandboxEnabled: z.boolean().optional(),
@@ -238,7 +239,7 @@ adminRouter.get('/admin/users', (_req, res) => {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT u.id, u.email, u.full_name, u.status, u.is_platform_admin, u.created_at,
+      `SELECT u.id, u.email, u.full_name, u.status, u.is_platform_admin, u.platform_role, u.created_at,
               mu.role_code as merchant_role, mu.merchant_id, m.name as merchant_name
        FROM users u
        LEFT JOIN merchant_users mu ON mu.user_id = u.id
@@ -261,7 +262,7 @@ adminRouter.get('/admin/users', (_req, res) => {
       isPlatformAdmin: Number(r.is_platform_admin) === 1,
       roleCode:
         Number(r.is_platform_admin) === 1
-          ? roleMap[String(r.email)] ?? 'super_admin'
+          ? r.platform_role || roleMap[String(r.email)] || 'super_admin'
           : r.merchant_role ?? 'merchant_admin',
       merchantId: r.merchant_id ?? null,
       merchantName: r.merchant_name ?? null,
@@ -270,11 +271,7 @@ adminRouter.get('/admin/users', (_req, res) => {
   });
 });
 
-adminRouter.patch('/admin/users/:id', (req: AuthenticatedRequest, res) => {
-  if (req.user!.roleCode !== 'super_admin') {
-    res.status(403).json({ error: 'Only Super Administrators can modify user account status or roles.' });
-    return;
-  }
+adminRouter.patch('/admin/users/:id', requirePermission('users:manage'), (req: AuthenticatedRequest, res) => {
 
   const schema = z.object({
     status: z.enum(['active', 'disabled']),

@@ -3,7 +3,9 @@ import {
   Activity,
   ArrowLeftRight,
   BarChart3,
+  Bell,
   Building2,
+  ClipboardCheck,
   Code2,
   FileCheck2,
   GitBranch,
@@ -14,6 +16,7 @@ import {
   Menu,
   Plus,
   RotateCcw,
+  Scale,
   Shield,
   Users,
   Webhook,
@@ -40,14 +43,21 @@ import {
   TeamView,
   WebhooksView,
 } from './DeveloperAndSettings.tsx';
+import {
+  MerchantDisputesView,
+  MerchantOnboardingView,
+} from './MerchantOnboardingAndDisputesView.tsx';
+import { NotificationsCenterView } from '../admin/AdminExecutiveAndOpsView.tsx';
 
 export type MerchantSection =
   | 'overview'
+  | 'onboarding'
   | 'transactions'
   | 'providers'
   | 'performance'
   | 'routing'
   | 'refunds'
+  | 'disputes'
   | 'settlements'
   | 'reconciliation'
   | 'reports'
@@ -55,22 +65,26 @@ export type MerchantSection =
   | 'developer'
   | 'team'
   | 'profile'
+  | 'notifications'
   | 'support';
 
 const NAV_ITEMS: Array<{ id: MerchantSection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'onboarding', label: 'Onboarding & KYC', icon: ClipboardCheck },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'providers', label: 'Payment Providers', icon: Landmark },
   { id: 'performance', label: 'Payment Performance', icon: Activity },
   { id: 'routing', label: 'Routing & Rules', icon: GitBranch },
   { id: 'refunds', label: 'Refunds', icon: RotateCcw },
+  { id: 'disputes', label: 'Disputes & Evidence', icon: Scale },
   { id: 'settlements', label: 'Settlements', icon: FileCheck2 },
   { id: 'reconciliation', label: 'Reconciliation', icon: FileCheck2 },
   { id: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
   { id: 'webhooks', label: 'Webhooks', icon: Webhook },
-  { id: 'developer', label: 'API & Developer Settings', icon: Code2 },
+  { id: 'developer', label: 'API & Developer Portal', icon: Code2 },
   { id: 'team', label: 'Team & Permissions', icon: Users },
   { id: 'profile', label: 'Business Profile', icon: Building2 },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'support', label: 'Support', icon: HelpCircle },
 ];
 
@@ -83,7 +97,7 @@ export function ConsoleLayout({
   inspectedMerchantId?: string | null;
   inspectedMerchantName?: string | null;
 }) {
-  const { user, logout } = useAuth();
+  const { user, logout, hasPermission, isPlatformAdmin } = useAuth();
   const [section, setSection] = useState<MerchantSection>('overview');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showNewPayment, setShowNewPayment] = useState(false);
@@ -91,25 +105,25 @@ export function ConsoleLayout({
 
   if (!user) return null;
 
-  const targetMerchantId = user.isPlatformAdmin
+  const targetMerchantId = isPlatformAdmin
     ? inspectedMerchantId || user.merchantId || 'mer_verve_d2c'
     : user.merchantId;
 
-  const merchantIdQuery = user.isPlatformAdmin && targetMerchantId
+  const merchantIdQuery = isPlatformAdmin && targetMerchantId
     ? `?merchantId=${encodeURIComponent(targetMerchantId)}`
     : '';
 
-  const activeMerchantName = user.isPlatformAdmin
+  const activeMerchantName = isPlatformAdmin
     ? inspectedMerchantName || targetMerchantId
     : user.merchantName || 'Merchant Workspace';
 
-  const perms = user.permissions;
-  const canWritePayments = perms.includes('payments:write');
-  const canEditRouting = perms.includes('routing:write');
-  const canRefund = perms.includes('refunds:write');
-  const canEditDev = perms.includes('developer:write');
-  const canManageTeam = perms.includes('team:write');
-  const canEditProfile = perms.includes('profile:write');
+  const canWritePayments = hasPermission('payments:write');
+  const canEditRouting = hasPermission('routing:write');
+  const canRefund = hasPermission('refunds:write');
+  const canRespondDisputes = hasPermission('disputes:write') || hasPermission('refunds:write');
+  const canEditDev = hasPermission('developer:write');
+  const canManageTeam = hasPermission('team:write');
+  const canEditProfile = hasPermission('profile:write');
 
   const activeLabel = NAV_ITEMS.find((n) => n.id === section)?.label ?? 'Overview';
 
@@ -255,6 +269,12 @@ export function ConsoleLayout({
               onGoToSection={(s) => setSection(s as MerchantSection)}
             />
           )}
+          {section === 'onboarding' && (
+            <MerchantOnboardingView
+              merchantIdQuery={merchantIdQuery}
+              canEditProfile={canEditProfile}
+            />
+          )}
           {section === 'transactions' && (
             <TransactionsView
               merchantIdQuery={merchantIdQuery}
@@ -272,6 +292,12 @@ export function ConsoleLayout({
           )}
           {section === 'refunds' && (
             <RefundsView merchantIdQuery={merchantIdQuery} canRefund={canRefund} />
+          )}
+          {section === 'disputes' && (
+            <MerchantDisputesView
+              merchantIdQuery={merchantIdQuery}
+              canRespond={canRespondDisputes}
+            />
           )}
           {section === 'settlements' && (
             <SettlementsView merchantIdQuery={merchantIdQuery} canRunBatch={canWritePayments} />
@@ -292,6 +318,7 @@ export function ConsoleLayout({
           {section === 'profile' && (
             <ProfileView merchantIdQuery={merchantIdQuery} canEditProfile={canEditProfile} />
           )}
+          {section === 'notifications' && <NotificationsCenterView />}
           {section === 'support' && <SupportView merchantIdQuery={merchantIdQuery} />}
         </main>
       </div>

@@ -331,8 +331,10 @@ merchantRouter.patch(
     const merchantId = resolveScopedMerchantId(req, res, getQueryMerchantId(req));
     if (!merchantId) return;
 
-    const code = req.params.code as ProviderCode;
-    if (!['payu', 'razorpay', 'cashfree', 'stripe'].includes(code)) {
+    const code = String(req.params.code);
+    const db = getDb();
+    const provExists = db.prepare('SELECT code FROM payment_providers WHERE code = ?').get(code);
+    if (!provExists) {
       res.status(400).json({ error: 'Unknown provider code.' });
       return;
     }
@@ -343,7 +345,6 @@ merchantRouter.patch(
       return;
     }
 
-    const db = getDb();
     const current = db
       .prepare('SELECT * FROM provider_configurations WHERE merchant_id = ? AND provider_code = ?')
       .get(merchantId, code) as Record<string, unknown> | undefined;
@@ -399,8 +400,8 @@ const routingRuleSchema = z.object({
   paymentMethods: z.array(z.enum(['upi', 'card', 'netbanking', 'wallet'])).min(1),
   minAmountMinor: z.number().int().min(0),
   maxAmountMinor: z.number().int().min(100),
-  targetProviderCode: z.enum(['payu', 'razorpay', 'cashfree', 'stripe']),
-  fallbackProviderCode: z.enum(['payu', 'razorpay', 'cashfree', 'stripe']).nullable().optional(),
+  targetProviderCode: z.string().trim().min(2).max(40),
+  fallbackProviderCode: z.string().trim().min(2).max(40).nullable().optional(),
   preferenceMode: z.enum(['priority', 'cost', 'performance']).default('priority'),
   notes: z.string().trim().max(400).optional().default(''),
 });
@@ -1112,7 +1113,7 @@ merchantRouter.post(
     if (!merchantId) return;
 
     const schema = z.object({
-      providerCode: z.enum(['payu', 'razorpay', 'cashfree', 'stripe']),
+      providerCode: z.string().trim().min(2).max(40),
       eventType: z.enum(['payment.captured', 'payment.failed', 'refund.succeeded', 'settlement.processed']),
       amountMinor: z.number().int().min(100).default(150000),
     });
@@ -1343,7 +1344,14 @@ merchantRouter.post('/merchant/team', requirePermission('team:write'), (req: Aut
   const schema = z.object({
     fullName: z.string().trim().min(2).max(120),
     email: z.string().trim().email().max(180),
-    roleCode: z.enum(['merchant_admin', 'merchant_analyst', 'developer']),
+    roleCode: z.enum([
+      'merchant_owner',
+      'merchant_admin',
+      'finance_manager',
+      'ops_user',
+      'developer',
+      'merchant_analyst',
+    ]),
     temporaryPassword: z.string().min(8).max(128),
   });
   const parsed = schema.safeParse(req.body);

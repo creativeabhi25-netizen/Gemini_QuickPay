@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, Shield, UserPlus } from 'lucide-react';
-import { ApiError, apiClient } from '../../lib/api.ts';
+import { ApiError } from '../../lib/api.ts';
 import { formatRoleLabel } from '../../lib/format.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import type { SetupStatus } from '../../shared/types.ts';
 import { FeedbackBanner } from '../../components/ui/Primitives.tsx';
 
 export function AuthPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { login, claimAccount, register } = useAuth();
+  const { login, claimAccount, register, fetchSetupStatus } = useAuth();
   const [tab, setTab] = useState<'signin' | 'register' | 'sandbox'>('signin');
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
 
@@ -31,8 +31,7 @@ export function AuthPage({ onNavigate }: { onNavigate: (path: string) => void })
   const [error, setError] = useState<string | null>(null);
 
   const loadSetup = () => {
-    apiClient
-      .get<SetupStatus>('/api/auth/setup-status')
+    fetchSetupStatus()
       .then((res) => {
         setSetupStatus(res);
         const firstUnclaimed = res.sandboxAccounts.find((a) => !a.claimed);

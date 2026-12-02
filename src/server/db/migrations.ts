@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 interface Migration {
   version: number;
   name: string;
+  disableForeignKeys?: boolean;
   up: string;
 }
 
@@ -340,6 +341,442 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     `,
   },
+  {
+    version: 2,
+    name: '002_complete_fintech_operating_platform',
+    disableForeignKeys: true,
+    up: `
+      -- Widen roles table to support all 12 platform roles + 6 merchant roles
+      CREATE TABLE roles_v2 (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        scope TEXT NOT NULL CHECK (scope IN ('platform', 'merchant')),
+        description TEXT NOT NULL
+      );
+      INSERT INTO roles_v2 SELECT id, code, name, scope, description FROM roles;
+      DROP TABLE roles;
+      ALTER TABLE roles_v2 RENAME TO roles;
+
+      -- Widen payment_providers table to allow Paytm + custom admin providers
+      CREATE TABLE payment_providers_v2 (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        adapter_status TEXT NOT NULL,
+        supported_methods_json TEXT NOT NULL,
+        supported_currencies_json TEXT NOT NULL,
+        base_fee_bps INTEGER NOT NULL CHECK (base_fee_bps >= 0),
+        description TEXT NOT NULL
+      );
+      INSERT INTO payment_providers_v2 SELECT * FROM payment_providers;
+      DROP TABLE payment_providers;
+      ALTER TABLE payment_providers_v2 RENAME TO payment_providers;
+
+      -- Widen settlements table for comprehensive settlement tracking
+      CREATE TABLE settlements_v2 (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        provider_code TEXT NOT NULL REFERENCES payment_providers(code),
+        settlement_ref TEXT NOT NULL UNIQUE,
+        gross_amount_minor INTEGER NOT NULL CHECK (gross_amount_minor >= 0),
+        fee_minor INTEGER NOT NULL CHECK (fee_minor >= 0),
+        tax_on_fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (tax_on_fee_minor >= 0),
+        refund_deduction_minor INTEGER NOT NULL DEFAULT 0 CHECK (refund_deduction_minor >= 0),
+        chargeback_deduction_minor INTEGER NOT NULL DEFAULT 0 CHECK (chargeback_deduction_minor >= 0),
+        net_amount_minor INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        txn_count INTEGER NOT NULL CHECK (txn_count >= 0),
+        status TEXT NOT NULL CHECK (status IN ('expected', 'scheduled', 'processing', 'partially_settled', 'settled', 'delayed', 'failed', 'under_investigation')),
+        settlement_date TEXT NOT NULL,
+        expected_settlement_date TEXT NOT NULL DEFAULT '',
+        actual_settlement_date TEXT,
+        utr_ref TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO settlements_v2
+        (id, merchant_id, provider_code, settlement_ref, gross_amount_minor, fee_minor, tax_on_fee_minor, refund_deduction_minor, chargeback_deduction_minor, net_amount_minor, currency, txn_count, status, settlement_date, expected_settlement_date, actual_settlement_date, utr_ref, created_at)
+      SELECT id, merchant_id, provider_code, settlement_ref, gross_amount_minor, fee_minor, 0, refund_deduction_minor, 0, net_amount_minor, currency, txn_count, status, settlement_date, settlement_date, CASE WHEN status = 'settled' THEN settlement_date ELSE NULL END, utr_ref, created_at
+      FROM settlements;
+      DROP TABLE settlements;
+      ALTER TABLE settlements_v2 RENAME TO settlements;
+      CREATE INDEX IF NOT EXISTS idx_settlements_merchant ON settlements(merchant_id, settlement_date DESC);
+
+      -- Extend users and transactions and refunds
+      ALTER TABLE users ADD COLUMN platform_role TEXT;
+      ALTER TABLE transactions ADD COLUMN failure_category TEXT;
+      ALTER TABLE transactions ADD COLUMN provider_response_code TEXT;
+      ALTER TABLE transactions ADD COLUMN provider_response_desc TEXT;
+      ALTER TABLE refunds ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved';
+      ALTER TABLE refunds ADD COLUMN completed_at TEXT;
+
+      -- 1. Merchant CRM & Leads (19 stages)
+      CREATE TABLE IF NOT EXISTS merchant_leads (
+        id TEXT PRIMARY KEY,
+        legal_entity_name TEXT NOT NULL,
+        brand_name TEXT NOT NULL,
+        website_url TEXT NOT NULL DEFAULT '',
+        industry TEXT NOT NULL DEFAULT 'D2C & E-Commerce',
+        business_category TEXT NOT NULL DEFAULT '',
+        entity_type TEXT NOT NULL DEFAULT 'Private Limited',
+        registered_address TEXT NOT NULL DEFAULT '',
+        operating_address TEXT NOT NULL DEFAULT '',
+        registered_state TEXT NOT NULL DEFAULT '',
+        gstin TEXT NOT NULL DEFAULT '',
+        pan TEXT NOT NULL DEFAULT '',
+        cin_llpin TEXT NOT NULL DEFAULT '',
+        contact_person TEXT NOT NULL,
+        designation TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL,
+        mobile TEXT NOT NULL DEFAULT '',
+        expected_monthly_gmv_minor INTEGER NOT NULL DEFAULT 0,
+        current_gateway TEXT NOT NULL DEFAULT '',
+        current_success_rate REAL,
+        avg_ticket_size_minor INTEGER NOT NULL DEFAULT 0,
+        expected_txn_volume INTEGER NOT NULL DEFAULT 0,
+        payment_methods_required_json TEXT NOT NULL DEFAULT '["upi","card"]',
+        integration_type TEXT NOT NULL DEFAULT 'API + Checkout',
+        stage TEXT NOT NULL DEFAULT 'Lead created',
+        assigned_sales_manager TEXT NOT NULL DEFAULT '',
+        onboarding_owner TEXT NOT NULL DEFAULT '',
+        lead_source TEXT NOT NULL DEFAULT 'Inbound / Founder DB',
+        priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'strategic')),
+        expected_closure_date TEXT NOT NULL DEFAULT '',
+        next_follow_up_date TEXT NOT NULL DEFAULT '',
+        internal_remarks TEXT NOT NULL DEFAULT '',
+        linked_merchant_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS lead_activities (
+        id TEXT PRIMARY KEY,
+        lead_id TEXT NOT NULL REFERENCES merchant_leads(id) ON DELETE CASCADE,
+        activity_type TEXT NOT NULL CHECK (activity_type IN ('call', 'meeting', 'email', 'proposal', 'note', 'stage_change')),
+        summary TEXT NOT NULL,
+        actor_email TEXT NOT NULL,
+        next_reminder_date TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sales_targets (
+        id TEXT PRIMARY KEY,
+        owner_email TEXT NOT NULL,
+        owner_name TEXT NOT NULL,
+        period_label TEXT NOT NULL,
+        target_merchants INTEGER NOT NULL DEFAULT 10,
+        target_gmv_minor INTEGER NOT NULL DEFAULT 1000000000,
+        achieved_merchants INTEGER NOT NULL DEFAULT 0,
+        achieved_gmv_minor INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+
+      -- 2. Merchant 7-Step Onboarding & KYC Reviews
+      CREATE TABLE IF NOT EXISTS merchant_onboarding_apps (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL UNIQUE REFERENCES merchants(id) ON DELETE CASCADE,
+        current_step INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'submitted', 'in_review', 'changes_requested', 'approved', 'rejected')),
+        legal_entity_name TEXT NOT NULL DEFAULT '',
+        brand_name TEXT NOT NULL DEFAULT '',
+        constitution TEXT NOT NULL DEFAULT 'Private Limited',
+        registered_address TEXT NOT NULL DEFAULT '',
+        website_url TEXT NOT NULL DEFAULT '',
+        industry_category TEXT NOT NULL DEFAULT '',
+        incorporation_date TEXT NOT NULL DEFAULT '',
+        gst_status TEXT NOT NULL DEFAULT 'Registered',
+        gstin TEXT NOT NULL DEFAULT '',
+        pan_masked TEXT NOT NULL DEFAULT '',
+        cin_llpin TEXT NOT NULL DEFAULT '',
+        rep_name TEXT NOT NULL DEFAULT '',
+        rep_designation TEXT NOT NULL DEFAULT '',
+        rep_email TEXT NOT NULL DEFAULT '',
+        rep_phone TEXT NOT NULL DEFAULT '',
+        rep_authorisation_status TEXT NOT NULL DEFAULT 'pending',
+        bank_account_holder TEXT NOT NULL DEFAULT '',
+        bank_name TEXT NOT NULL DEFAULT '',
+        bank_account_encrypted TEXT NOT NULL DEFAULT '',
+        bank_account_masked TEXT NOT NULL DEFAULT '',
+        bank_account_type TEXT NOT NULL DEFAULT 'Current',
+        bank_ifsc TEXT NOT NULL DEFAULT '',
+        bank_verification_status TEXT NOT NULL DEFAULT 'pending' CHECK (bank_verification_status IN ('pending', 'verified', 'rejected')),
+        risk_classification TEXT NOT NULL DEFAULT 'medium' CHECK (risk_classification IN ('low', 'medium', 'high')),
+        risk_checklist_json TEXT NOT NULL DEFAULT '{}',
+        activation_checklist_json TEXT NOT NULL DEFAULT '{}',
+        submitted_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        reviewer_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        reviewer_remarks TEXT NOT NULL DEFAULT '',
+        approved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS kyc_reviews (
+        id TEXT PRIMARY KEY,
+        onboarding_app_id TEXT NOT NULL REFERENCES merchant_onboarding_apps(id) ON DELETE CASCADE,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        reviewer_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        reviewer_email TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK (decision IN ('in_review', 'changes_requested', 'approved', 'rejected')),
+        risk_classification TEXT NOT NULL DEFAULT 'medium',
+        remarks TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      -- 3. Central Encrypted Document Vault
+      CREATE TABLE IF NOT EXISTS documents (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL CHECK (scope IN ('merchant_kyc', 'provider_agreement', 'commercial_annexure', 'technical_doc', 'dispute_evidence', 'settlement_report', 'reconciliation_file', 'internal_doc')),
+        owner_type TEXT NOT NULL CHECK (owner_type IN ('merchant', 'provider', 'dispute', 'platform')),
+        owner_id TEXT NOT NULL,
+        doc_type TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes > 0),
+        storage_path TEXT NOT NULL,
+        checksum_sha256 TEXT NOT NULL,
+        version_number INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('not_submitted', 'submitted', 'under_review', 'accepted', 'rejected', 'reupload_required', 'expired', 'verification_pending')),
+        malware_scan_status TEXT NOT NULL DEFAULT 'clean_simulated' CHECK (malware_scan_status IN ('clean_simulated', 'pending', 'flagged')),
+        retention_days INTEGER NOT NULL DEFAULT 1825,
+        expiry_date TEXT,
+        uploaded_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        uploaded_by_email TEXT NOT NULL,
+        verification_owner_email TEXT,
+        review_remarks TEXT NOT NULL DEFAULT '',
+        rejection_reason TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS document_download_logs (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_email TEXT NOT NULL,
+        actor_role TEXT NOT NULL,
+        ip_address TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      -- 4. Provider CRM & Onboarding Profiles + Encrypted Credential Vault + Merchant Mappings
+      CREATE TABLE IF NOT EXISTS provider_onboarding_profiles (
+        id TEXT PRIMARY KEY,
+        provider_code TEXT NOT NULL UNIQUE REFERENCES payment_providers(code) ON DELETE CASCADE,
+        legal_name TEXT NOT NULL,
+        brand_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        website_url TEXT NOT NULL DEFAULT '',
+        relationship_owner TEXT NOT NULL DEFAULT '',
+        business_contact TEXT NOT NULL DEFAULT '',
+        technical_contact TEXT NOT NULL DEFAULT '',
+        escalation_contact TEXT NOT NULL DEFAULT '',
+        commercial_model TEXT NOT NULL DEFAULT 'Reseller / Orchestration Partner (Proposed)',
+        pricing_notes TEXT NOT NULL DEFAULT '',
+        settlement_cycle_days INTEGER NOT NULL DEFAULT 2,
+        supported_methods_json TEXT NOT NULL DEFAULT '["upi","card","netbanking","wallet"]',
+        supported_currencies_json TEXT NOT NULL DEFAULT '["INR"]',
+        supported_txn_types_json TEXT NOT NULL DEFAULT '["payment","refund"]',
+        refund_supported INTEGER NOT NULL DEFAULT 1,
+        webhook_supported INTEGER NOT NULL DEFAULT 1,
+        dispute_supported INTEGER NOT NULL DEFAULT 1,
+        sandbox_available INTEGER NOT NULL DEFAULT 1,
+        production_status TEXT NOT NULL DEFAULT 'sandbox_testing',
+        onboarding_stage TEXT NOT NULL DEFAULT 'Sandbox credentials received',
+        contract_start_date TEXT NOT NULL DEFAULT '',
+        contract_expiry_date TEXT NOT NULL DEFAULT '',
+        last_tested_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS provider_credential_refs (
+        id TEXT PRIMARY KEY,
+        provider_code TEXT NOT NULL REFERENCES payment_providers(code) ON DELETE CASCADE,
+        environment TEXT NOT NULL DEFAULT 'sandbox' CHECK (environment IN ('sandbox', 'production')),
+        label TEXT NOT NULL,
+        encrypted_blob TEXT NOT NULL,
+        masked_preview TEXT NOT NULL,
+        version_number INTEGER NOT NULL DEFAULT 1,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_by_email TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS merchant_provider_mappings (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        provider_code TEXT NOT NULL REFERENCES payment_providers(code) ON DELETE CASCADE,
+        provider_merchant_ref TEXT NOT NULL DEFAULT '',
+        mid_ref TEXT NOT NULL DEFAULT '',
+        tid_ref TEXT NOT NULL DEFAULT '',
+        method_matrix_json TEXT NOT NULL DEFAULT '{}',
+        commercial_agreement_ref TEXT NOT NULL DEFAULT '',
+        settlement_cycle_override_days INTEGER,
+        integration_status TEXT NOT NULL DEFAULT 'sandbox_configured' CHECK (integration_status IN ('draft', 'sandbox_configured', 'uat_passed', 'active', 'suspended')),
+        sandbox_status TEXT NOT NULL DEFAULT 'active' CHECK (sandbox_status IN ('pending', 'active', 'failed')),
+        production_status TEXT NOT NULL DEFAULT 'not_requested' CHECK (production_status IN ('not_requested', 'pending_approval', 'approved', 'suspended')),
+        activation_checklist_json TEXT NOT NULL DEFAULT '{}',
+        activated_at TEXT,
+        last_tested_at TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (merchant_id, provider_code)
+      );
+
+      -- 5. Disputes & Chargebacks
+      CREATE TABLE IF NOT EXISTS disputes (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        provider_code TEXT NOT NULL REFERENCES payment_providers(code),
+        reason TEXT NOT NULL,
+        amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+        currency TEXT NOT NULL DEFAULT 'INR',
+        dispute_date TEXT NOT NULL,
+        response_deadline TEXT NOT NULL,
+        stage TEXT NOT NULL DEFAULT 'dispute_received' CHECK (stage IN ('dispute_received', 'merchant_notified', 'evidence_requested', 'evidence_submitted', 'under_provider_review', 'won', 'lost', 'reversed', 'closed')),
+        evidence_required TEXT NOT NULL DEFAULT '',
+        evidence_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+        merchant_response TEXT NOT NULL DEFAULT '',
+        provider_response TEXT NOT NULL DEFAULT '',
+        final_outcome TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS dispute_events (
+        id TEXT PRIMARY KEY,
+        dispute_id TEXT NOT NULL REFERENCES disputes(id) ON DELETE CASCADE,
+        actor_email TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      -- 6. Reconciliation Batches & Exceptions
+      CREATE TABLE IF NOT EXISTS reconciliation_batches (
+        id TEXT PRIMARY KEY,
+        provider_code TEXT NOT NULL,
+        source_type TEXT NOT NULL DEFAULT 'csv_import',
+        total_rows INTEGER NOT NULL DEFAULT 0,
+        matched_rows INTEGER NOT NULL DEFAULT 0,
+        exception_rows INTEGER NOT NULL DEFAULT 0,
+        uploaded_by_email TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS reconciliation_exceptions (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT REFERENCES reconciliation_batches(id) ON DELETE SET NULL,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        transaction_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
+        provider_code TEXT NOT NULL,
+        exception_type TEXT NOT NULL CHECK (exception_type IN ('missing_provider', 'missing_internal', 'amount_mismatch', 'duplicate_record', 'status_mismatch', 'settlement_mismatch', 'refund_mismatch')),
+        difference_minor INTEGER NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL,
+        assigned_owner_email TEXT NOT NULL DEFAULT '',
+        investigation_status TEXT NOT NULL DEFAULT 'open' CHECK (investigation_status IN ('open', 'investigating', 'resolved', 'escalated')),
+        resolution_notes TEXT NOT NULL DEFAULT '',
+        resolved_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      -- 7. Commercial Plans & Revenue Ledger
+      CREATE TABLE IF NOT EXISTS commercial_plans (
+        id TEXT PRIMARY KEY,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        provider_code TEXT NOT NULL REFERENCES payment_providers(code),
+        payment_method TEXT NOT NULL DEFAULT 'all',
+        txn_category TEXT NOT NULL DEFAULT 'Domestic Standard',
+        provider_cost_bps INTEGER NOT NULL CHECK (provider_cost_bps >= 0),
+        merchant_price_bps INTEGER NOT NULL CHECK (merchant_price_bps >= 0),
+        quickpay_markup_bps INTEGER NOT NULL,
+        revenue_share_pct REAL NOT NULL DEFAULT 100,
+        tax_pct REAL NOT NULL DEFAULT 18,
+        tier_rule_summary TEXT NOT NULL DEFAULT 'Standard Sandbox Plan',
+        effective_date TEXT NOT NULL,
+        expiry_date TEXT,
+        approval_status TEXT NOT NULL DEFAULT 'draft' CHECK (approval_status IN ('draft', 'pending_approval', 'approved', 'superseded')),
+        approved_by_email TEXT,
+        version_number INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS revenue_ledger (
+        id TEXT PRIMARY KEY,
+        transaction_id TEXT NOT NULL UNIQUE REFERENCES transactions(id) ON DELETE CASCADE,
+        merchant_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+        provider_code TEXT NOT NULL,
+        commercial_plan_id TEXT REFERENCES commercial_plans(id) ON DELETE SET NULL,
+        eligible_gmv_minor INTEGER NOT NULL,
+        provider_cost_minor INTEGER NOT NULL,
+        merchant_charge_minor INTEGER NOT NULL,
+        quickpay_revenue_minor INTEGER NOT NULL,
+        tax_minor INTEGER NOT NULL DEFAULT 0,
+        commission_status TEXT NOT NULL DEFAULT 'earned' CHECK (commission_status IN ('expected', 'earned', 'pending', 'reversed')),
+        recorded_at TEXT NOT NULL
+      );
+
+      -- 8. Real-Time Operations Alert Rules, Alerts, Notifications & Scheduled Reports
+      CREATE TABLE IF NOT EXISTS ops_alert_rules (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        metric_key TEXT NOT NULL,
+        threshold_value REAL NOT NULL,
+        comparison TEXT NOT NULL CHECK (comparison IN ('lt', 'gt')),
+        priority TEXT NOT NULL CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ops_alerts (
+        id TEXT PRIMARY KEY,
+        rule_code TEXT NOT NULL,
+        title TEXT NOT NULL,
+        priority TEXT NOT NULL CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+        status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'acknowledged', 'resolved')),
+        owner_email TEXT,
+        provider_code TEXT,
+        merchant_id TEXT REFERENCES merchants(id) ON DELETE SET NULL,
+        observed_value TEXT NOT NULL DEFAULT '',
+        root_cause TEXT NOT NULL DEFAULT '',
+        resolution_notes TEXT NOT NULL DEFAULT '',
+        triggered_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        recipient_scope TEXT NOT NULL CHECK (recipient_scope IN ('platform', 'merchant')),
+        merchant_id TEXT REFERENCES merchants(id) ON DELETE CASCADE,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        delivery_channel TEXT NOT NULL DEFAULT 'in_app_simulated' CHECK (delivery_channel IN ('in_app_simulated', 'email_simulated', 'sms_simulated')),
+        is_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS scheduled_reports (
+        id TEXT PRIMARY KEY,
+        report_type TEXT NOT NULL,
+        cadence TEXT NOT NULL CHECK (cadence IN ('daily', 'weekly', 'monthly')),
+        recipient_email TEXT NOT NULL,
+        format TEXT NOT NULL DEFAULT 'csv',
+        created_by_email TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_leads_stage ON merchant_leads(stage);
+      CREATE INDEX IF NOT EXISTS idx_leads_email ON merchant_leads(email);
+      CREATE INDEX IF NOT EXISTS idx_docs_owner ON documents(owner_type, owner_id);
+      CREATE INDEX IF NOT EXISTS idx_disputes_merchant ON disputes(merchant_id, stage);
+      CREATE INDEX IF NOT EXISTS idx_recon_exc_status ON reconciliation_exceptions(investigation_status);
+      CREATE INDEX IF NOT EXISTS idx_alerts_status ON ops_alerts(status, priority);
+      CREATE INDEX IF NOT EXISTS idx_notif_scope ON notifications(recipient_scope, merchant_id, is_read);
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
@@ -359,6 +796,9 @@ export function runMigrations(db: DatabaseSync): void {
   for (const migration of MIGRATIONS) {
     const existing = appliedStmt.get(migration.version) as { version: number } | undefined;
     if (!existing) {
+      if (migration.disableForeignKeys) {
+        db.exec('PRAGMA foreign_keys = OFF;');
+      }
       db.exec('BEGIN;');
       try {
         db.exec(migration.up);
@@ -367,6 +807,10 @@ export function runMigrations(db: DatabaseSync): void {
       } catch (err) {
         db.exec('ROLLBACK;');
         throw err;
+      } finally {
+        if (migration.disableForeignKeys) {
+          db.exec('PRAGMA foreign_keys = ON;');
+        }
       }
     }
   }

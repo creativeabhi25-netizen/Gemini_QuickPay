@@ -10,7 +10,14 @@ import {
   validateWebhookTargetUrl,
   verifyWebhookSignature,
 } from '../src/server/services/webhookService.ts';
-import type { ProviderConfiguration, RoutingRule } from '../src/shared/types.ts';
+import {
+  checkAllPermissions,
+  checkAnyRole,
+  checkPermission,
+  checkRole,
+  checkTenantAccess,
+} from '../src/context/AuthContext.tsx';
+import type { AuthUser, ProviderConfiguration, RoutingRule } from '../src/shared/types.ts';
 
 process.env.DISABLE_RATE_LIMIT = 'true';
 
@@ -178,7 +185,7 @@ describe('QUICKPAY Platform Automated Verification Suite', () => {
 
       const providers = await request(app).get('/api/public/providers');
       expect(providers.status).toBe(200);
-      expect(providers.body.providers.length).toBe(4);
+      expect(providers.body.providers.length).toBe(5);
 
       const badLead = await request(app).post('/api/public/early-access').send({ companyName: 'A' });
       expect(badLead.status).toBe(400);
@@ -370,5 +377,411 @@ describe('QUICKPAY Platform Automated Verification Suite', () => {
       expect(auditRes.status).toBe(200);
       expect(auditRes.body.logs.length).toBeGreaterThan(3);
     });
+
+    it('validates /api/auth/me, revokes session on /api/auth/logout, and evaluates AuthContext RBAC helpers', async () => {
+      const meRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${verveAnalystToken}`);
+      expect(meRes.status).toBe(200);
+      const analystUser = meRes.body.user as AuthUser;
+
+      expect(checkRole(analystUser, 'merchant_analyst')).toBe(true);
+      expect(checkRole(analystUser, 'merchant_admin')).toBe(false);
+      expect(checkAnyRole(analystUser, ['merchant_admin', 'merchant_analyst'])).toBe(true);
+      expect(checkPermission(analystUser, 'merchant:read')).toBe(true);
+      expect(checkPermission(analystUser, 'payments:write')).toBe(false);
+      expect(checkAllPermissions(analystUser, ['merchant:read', 'payments:write'])).toBe(false);
+      expect(checkTenantAccess(analystUser, 'mer_verve_d2c')).toBe(true);
+      expect(checkTenantAccess(analystUser, 'mer_meridian_nbfc')).toBe(false);
+
+      const logoutRes = await request(app)
+        .post('/api/auth/logout')
+        .set('Authorization', `Bearer ${verveAnalystToken}`);
+      expect(logoutRes.status).toBe(200);
+
+      const postLogoutMe = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${verveAnalystToken}`);
+      expect(postLogoutMe.status).toBe(401);
+    });
+  });
+
+  describe('4. Operating Platform Workflows (CRM, KYC Maker-Checker, Secrets Vault, Disputes, Recon CSV, Commercials & Ops)', () => {
+    let superAdminToken = '';
+    let salesToken = '';
+    let kycToken = '';
+    let financeToken = '';
+    let auditorToken = '';
+    let newMerchantToken = '';
+    let newMerchantId = '';
+
+    beforeAll(async () => {
+      const loginSuper = await request(app).post('/api/auth/login').send({
+        email: 'alex.morgan@quickpay.local',
+        password: 'SuperAdminPass!2026',
+      });
+      superAdminToken = loginSuper.body.token;
+
+      const claimSales = await request(app).post('/api/auth/claim-account').send({
+        email: 'kavita.desai@quickpay.local',
+        password: 'SalesPass!2026',
+      });
+      salesToken = claimSales.body.token;
+
+      const claimKyc = await request(app).post('/api/auth/claim-account').send({
+        email: 'siddharth.verma@quickpay.local',
+        password: 'KycPass!2026',
+      });
+      kycToken = claimKyc.body.token;
+
+      const claimFinance = await request(app).post('/api/auth/claim-account').send({
+        email: 'meera.iyer@quickpay.local',
+        password: 'FinancePass!2026',
+      });
+      financeToken = claimFinance.body.token;
+
+      const claimAudit = await request(app).post('/api/auth/claim-account').send({
+        email: 'arjun.kulkarni@quickpay.local',
+        password: 'AuditPass!2026',
+      });
+      auditorToken = claimAudit.body.token;
+    });
+
+    it('supports CRM lead creation, duplicate prevention, and bulk CSV prospect import', async () => {
+      const leadRes = await request(app)
+        .post('/api/admin/crm/leads')
+        .set('Authorization', `Bearer ${salesToken}`)
+        .send({
+          legalEntityName: 'Saffron Looms Pvt Ltd',
+          brandName: 'Saffron Looms',
+          gstin: '27AABCS1111D1Z5',
+          contactPerson: 'Devika Nair',
+          email: 'devika@saffronlooms.example',
+          expectedMonthlyGmvMinor: 1200000000,
+          stage: 'Lead created',
+          priority: 'high',
+        });
+      expect(leadRes.status).toBe(201);
+      const leadId = leadRes.body.lead.id;
+
+      // Duplicate email rejected
+      const dupRes = await request(app)
+        .post('/api/admin/crm/leads')
+        .set('Authorization', `Bearer ${salesToken}`)
+        .send({
+          legalEntityName: 'Saffron Looms Duplicate',
+          brandName: 'Saffron Looms Dup',
+          contactPerson: 'Devika',
+          email: 'devika@saffronlooms.example',
+        });
+      expect(dupRes.status).toBe(409);
+
+      // Update stage & log activity
+      const patchLead = await request(app)
+        .patch(`/api/admin/crm/leads/${leadId}`)
+        .set('Authorization', `Bearer ${salesToken}`)
+        .send({ stage: 'Commercial discussion' });
+      expect(patchLead.status).toBe(200);
+      expect(patchLead.body.lead.stage).toBe('Commercial discussion');
+
+      // CSV bulk import with 1 new + 1 duplicate
+      const csvImport = await request(app)
+        .post('/api/admin/crm/leads/import-csv')
+        .set('Authorization', `Bearer ${salesToken}`)
+        .send({
+          csvText: [
+            'legal_entity_name,brand_name,email,gstin,expected_monthly_gmv_inr',
+            'BluePeak Gear Pvt Ltd,BluePeak,ops@bluepeak.example,29AABCB9999K1Z2,9500000',
+            'Saffron Dup Row,Saffron,devika@saffronlooms.example,,500000',
+          ].join('\n'),
+        });
+      expect(csvImport.status).toBe(201);
+      expect(csvImport.body.importedCount).toBe(1);
+      expect(csvImport.body.skippedDuplicates.length).toBe(1);
+    });
+
+    it('executes Workflow A: merchant 7-step onboarding, encrypted KYC doc upload/download, and maker-checker approval', async () => {
+      const reg = await request(app).post('/api/auth/register').send({
+        fullName: 'Kiran Joshi',
+        email: 'kiran@indigocrafts.example',
+        password: 'IndigoPass!2026',
+        companyName: 'Indigo Crafts D2C',
+        businessType: 'D2C Brand & E-Commerce',
+        seedSampleData: false,
+      });
+      expect(reg.status).toBe(201);
+      newMerchantToken = reg.body.token;
+      newMerchantId = reg.body.user.merchantId;
+
+      // Update onboarding profile with sensitive bank & PAN fields -> returned masked
+      const putOnb = await request(app)
+        .put('/api/merchant/onboarding')
+        .set('Authorization', `Bearer ${newMerchantToken}`)
+        .send({
+          currentStep: 4,
+          submitForReview: true,
+          legalEntityName: 'Indigo Crafts Retail Pvt Ltd',
+          brandName: 'Indigo Crafts',
+          gstin: '27AABCI4444F1Z8',
+          panNumber: 'AABCI4444F',
+          repName: 'Kiran Joshi',
+          bankAccountHolder: 'Indigo Crafts Retail Pvt Ltd',
+          bankName: 'Axis Bank',
+          bankAccountNumber: '918020044556677',
+          bankIfsc: 'UTIB0000123',
+        });
+      expect(putOnb.status).toBe(200);
+      expect(putOnb.body.application.panMasked).toBe('XXXXX4444F');
+      expect(putOnb.body.application.bankAccountMasked).toBe('XXXX-XXXX-6677');
+      expect(putOnb.body.application.bankAccountNumber).toBeUndefined();
+
+      // Upload encrypted KYC document & download back decrypted
+      const upDoc = await request(app)
+        .post('/api/merchant/documents')
+        .set('Authorization', `Bearer ${newMerchantToken}`)
+        .send({
+          scope: 'merchant_kyc',
+          ownerType: 'merchant',
+          docType: 'PAN Card',
+          fileName: 'indigo_pan.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: Buffer.from('%PDF-1.4 Sandbox KYC Payload').toString('base64'),
+        });
+      expect(upDoc.status).toBe(201);
+      const docId = upDoc.body.document.id;
+
+      // Reviewer requests re-upload
+      const reqReup = await request(app)
+        .patch(`/api/admin/documents/${docId}/review`)
+        .set('Authorization', `Bearer ${kycToken}`)
+        .send({ status: 'reupload_required', rejectionReason: 'Upload color scan.' });
+      expect(reqReup.status).toBe(200);
+      expect(reqReup.body.document.status).toBe('reupload_required');
+
+      // Audited download
+      const dlRes = await request(app)
+        .get(`/api/documents/${docId}/download`)
+        .set('Authorization', `Bearer ${kycToken}`);
+      expect(dlRes.status).toBe(200);
+      expect(Buffer.from(dlRes.body).toString('utf8')).toContain('%PDF-1.4 Sandbox KYC Payload');
+
+      // Separation of duties: an admin who submitted an application cannot self-approve it
+      await request(app)
+        .put(`/api/merchant/onboarding?merchantId=${newMerchantId}`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ bankAccountHolder: 'Indigo Crafts Retail Pvt Ltd (Submitted by Super)' });
+      const selfApproveBlocked = await request(app)
+        .patch(`/api/admin/onboarding/${newMerchantId}/review`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ decision: 'approved', remarks: 'Attempted self approval' });
+      expect(selfApproveBlocked.status).toBe(403);
+
+      // Authorized independent KYC reviewer approves onboarding -> activates merchant
+      const approveRes = await request(app)
+        .patch(`/api/admin/onboarding/${newMerchantId}/review`)
+        .set('Authorization', `Bearer ${kycToken}`)
+        .send({
+          decision: 'approved',
+          riskClassification: 'low',
+          bankVerificationStatus: 'verified',
+          remarks: 'Verified entity & bank ownership.',
+        });
+      expect(approveRes.status).toBe(200);
+      expect(approveRes.body.application.status).toBe('approved');
+    });
+
+    it('enforces strict RBAC across Sales (no secrets), Finance (no routing), Auditor (read-only), and Workflow B', async () => {
+      // Sales Manager blocked from secret rotation
+      const salesSecretBlock = await request(app)
+        .post('/api/admin/providers/paytm/credentials')
+        .set('Authorization', `Bearer ${salesToken}`)
+        .send({ label: 'IllegalAttempt', sandboxSecretPlaceholder: 'secret_value_1234' });
+      expect(salesSecretBlock.status).toBe(403);
+
+      // Finance blocked from changing routing rules (nor accessing secrets)
+      const finRoutingBlock = await request(app)
+        .patch('/api/merchant/routing-rules/rule_1')
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ isActive: false });
+      expect(finRoutingBlock.status).toBe(403);
+
+      // Auditor can read commercials/audit logs but cannot write CRM leads
+      const auditRead = await request(app)
+        .get('/api/admin/commercials')
+        .set('Authorization', `Bearer ${auditorToken}`);
+      expect(auditRead.status).toBe(200);
+
+      const auditWriteBlock = await request(app)
+        .post('/api/admin/crm/leads')
+        .set('Authorization', `Bearer ${auditorToken}`)
+        .send({
+          legalEntityName: 'Blocked',
+          brandName: 'Blocked',
+          contactPerson: 'No',
+          email: 'no@blocked.example',
+        });
+      expect(auditWriteBlock.status).toBe(403);
+
+      // Merchant blocked from internal commercial margins & admin endpoints
+      const merchantCommBlock = await request(app)
+        .get('/api/admin/commercials')
+        .set('Authorization', `Bearer ${newMerchantToken}`);
+      expect(merchantCommBlock.status).toBe(403);
+
+      // Workflow B: Super Admin adds custom provider, rotates encrypted secret, tests sandbox, maps to merchant
+      const addProv = await request(app)
+        .post('/api/admin/providers')
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({
+          code: 'easebuzz',
+          legalName: 'Easebuzz Private Limited',
+          brandName: 'Easebuzz',
+          category: 'Aggregator / Gateway',
+          settlementCycleDays: 2,
+          baseFeeBps: 175,
+        });
+      expect(addProv.status).toBe(201);
+
+      const rotSecret = await request(app)
+        .post('/api/admin/providers/easebuzz/credentials')
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({
+          label: 'Easebuzz Sandbox Key v1',
+          sandboxSecretPlaceholder: 'sbx_easebuzz_placeholder_key_9988',
+        });
+      expect(rotSecret.status).toBe(201);
+      expect(rotSecret.body.maskedPreview).toContain('9988');
+      expect(JSON.stringify(rotSecret.body)).not.toContain('sbx_easebuzz_placeholder_key_9988');
+
+      const probe = await request(app)
+        .post('/api/admin/providers/easebuzz/test-sandbox')
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({});
+      expect(probe.status).toBe(200);
+      expect(probe.body.ok).toBe(true);
+
+      const mapRes = await request(app)
+        .post('/api/admin/merchant-mappings')
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({
+          merchantId: newMerchantId,
+          providerCode: 'paytm',
+          midRef: 'INDIGO_PAYTM_SBX',
+          tidRef: 'TID_001',
+          integrationStatus: 'active',
+        });
+      expect(mapRes.status).toBe(201);
+
+      // Merchant sees sanitized mappings without margins or secrets
+      const merMaps = await request(app)
+        .get('/api/merchant/mappings')
+        .set('Authorization', `Bearer ${newMerchantToken}`);
+      expect(merMaps.status).toBe(200);
+      expect(merMaps.body.mappings[0].midRef).toBe('INDIGO_PAYTM_SBX');
+    });
+
+    it('executes Workflows C & D: Commercial Margin Revenue Ledger, Disputes, Recon CSV, Alerts & 15 Reports', async () => {
+      // 1. Finance creates & approves a commercial plan for Indigo Crafts on Paytm (0.06% = 6 bps markup)
+      const cPlan = await request(app)
+        .post('/api/admin/commercials')
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({
+          merchantId: newMerchantId,
+          providerCode: 'paytm',
+          paymentMethod: 'upi',
+          providerCostBps: 150,
+          merchantPriceBps: 156,
+          effectiveDate: new Date().toISOString().slice(0, 10),
+        });
+      expect(cPlan.status).toBe(201);
+      expect(cPlan.body.quickpayMarkupBps).toBe(6);
+
+      const cApprove = await request(app)
+        .patch(`/api/admin/commercials/${cPlan.body.id}/approve`)
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(cApprove.status).toBe(200);
+
+      // Execute sandbox payment for Indigo Crafts -> records captured txn + revenue ledger entry
+      const payIndigo = await request(app)
+        .post('/api/merchant/payments')
+        .set('Authorization', `Bearer ${newMerchantToken}`)
+        .send({
+          idempotencyKey: 'idem_indigo_001',
+          amountMinor: 100000,
+          currency: 'INR',
+          paymentMethod: 'upi',
+          customerRef: 'cust_indigo_1',
+          orderRef: 'ORD-IND-01',
+          preferredProvider: 'paytm',
+        });
+      expect(payIndigo.status).toBe(201);
+      const txnId = payIndigo.body.transaction.id;
+
+      // 2. Reconciliation CSV import (flags variance exception on txnId + missing internal ref)
+      const reconRes = await request(app)
+        .post('/api/admin/reconciliation/import-csv')
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({
+          providerCode: 'paytm',
+          csvText: `transaction_id,settled_amount_minor\n${txnId},95000\nNONEXISTENT_TXN_777,10000`,
+        });
+      expect(reconRes.status).toBe(201);
+      expect(reconRes.body.exceptionRows).toBe(2);
+
+      // 3. Open dispute -> Merchant submits evidence -> Finance moves to under_provider_review
+      const dispOpen = await request(app)
+        .post('/api/admin/disputes')
+        .set('Authorization', `Bearer ${financeToken}`)
+        .send({ transactionId: txnId, reason: 'Item not received claim' });
+      expect(dispOpen.status).toBe(201);
+      const disputeId = dispOpen.body.id;
+
+      const dispResp = await request(app)
+        .post(`/api/merchant/disputes/${disputeId}/respond`)
+        .set('Authorization', `Bearer ${newMerchantToken}`)
+        .send({ merchantResponse: 'Delivered via BlueDart AWB #BD998122.' });
+      expect(dispResp.status).toBe(200);
+      expect(dispResp.body.stage).toBe('evidence_submitted');
+
+      // 4. Workflow D: Simulated timeout creates ops alert -> command center -> resolved
+      await request(app)
+        .post('/api/merchant/payments')
+        .set('Authorization', `Bearer ${newMerchantToken}`)
+        .send({
+          idempotencyKey: 'idem_timeout_alert_1',
+          amountMinor: 25000,
+          currency: 'INR',
+          paymentMethod: 'card',
+          customerRef: 'SIMULATE_TIMEOUT_USER',
+          orderRef: 'ORD-TMO-1',
+        });
+
+      const cmdCenter = await request(app)
+        .get('/api/admin/ops/command-center')
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(cmdCenter.status).toBe(200);
+      expect(cmdCenter.body.alerts.length).toBeGreaterThanOrEqual(1);
+      const latestAlertId = cmdCenter.body.alerts[0].id;
+
+      const resolveAlert = await request(app)
+        .patch(`/api/admin/ops/alerts/${latestAlertId}`)
+        .set('Authorization', `Bearer ${superAdminToken}`)
+        .send({ status: 'resolved', rootCause: 'Simulated timeout test', resolutionNotes: 'Verified' });
+      expect(resolveAlert.status).toBe(200);
+
+      // 5. Executive dashboard 19 KPIs & formula-safe Report Generator CSV
+      const execDash = await request(app)
+        .get('/api/admin/executive-dashboard?range=30d')
+        .set('Authorization', `Bearer ${superAdminToken}`);
+      expect(execDash.status).toBe(200);
+      expect(execDash.body.kpis.monthlyPlanningTargetMinor).toBe(100_000_000_000);
+
+      const revRep = await request(app)
+        .get('/api/admin/reports/generate?type=revenue&format=csv')
+        .set('Authorization', `Bearer ${financeToken}`);
+      expect(revRep.status).toBe(200);
+      expect(revRep.headers['content-type']).toContain('text/csv');
+    });
   });
 });
+

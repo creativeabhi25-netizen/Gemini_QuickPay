@@ -27,7 +27,7 @@ export const authRouter = Router();
 
 const authLimiter = createRateLimiter({
   windowMs: 60_000,
-  maxRequests: 30,
+  maxRequests: 40,
   keyPrefix: 'auth',
 });
 
@@ -42,6 +42,8 @@ const registerSchema = z.object({
       'Startup / Digital-First',
       'NBFC & Lending Collections',
       'Enterprise Merchant',
+      'Education & Digital Services',
+      'Retail & High-Volume Business',
     ])
     .optional()
     .default('D2C Brand & E-Commerce'),
@@ -77,15 +79,23 @@ function createSessionForUser(params: {
   return rawToken;
 }
 
+function resolvePlatformUserRole(email: string, storedPlatformRole: string | null): RoleCode {
+  if (storedPlatformRole) return storedPlatformRole as RoleCode;
+  const db = getDb();
+  const mapRow = db
+    .prepare("SELECT value FROM platform_settings WHERE key = 'platform_admin_role_map'")
+    .get() as { value: string } | undefined;
+  const roleMap = mapRow ? (JSON.parse(mapRow.value) as Record<string, RoleCode>) : {};
+  return roleMap[email] ?? 'super_admin';
+}
+
 authRouter.get('/auth/setup-status', (_req, res) => {
   const db = getDb();
   const envPasscode = (process.env.PLATFORM_ADMIN_PASSCODE || '').trim();
   const rows = db
     .prepare(
-      `SELECT u.email, u.full_name, u.password_hash, u.is_platform_admin,
-              COALESCE(mu.role_code,
-                CASE WHEN u.email LIKE '%priya%' THEN 'ops_admin' ELSE 'super_admin' END
-              ) as role_code,
+      `SELECT u.email, u.full_name, u.password_hash, u.is_platform_admin, u.platform_role,
+              COALESCE(mu.role_code, u.platform_role, 'super_admin') as role_code,
               m.name as merchant_name
        FROM users u
        LEFT JOIN merchant_users mu ON mu.user_id = u.id AND mu.status = 'active'
@@ -93,6 +103,10 @@ authRouter.get('/auth/setup-status', (_req, res) => {
        WHERE u.email IN (
          'alex.morgan@quickpay.local',
          'priya.nair@quickpay.local',
+         'kavita.desai@quickpay.local',
+         'siddharth.verma@quickpay.local',
+         'meera.iyer@quickpay.local',
+         'arjun.kulkarni@quickpay.local',
          'ananya.sharma@ververetail.example',
          'rohan.mehta@ververetail.example',
          'dev.kapoor@ververetail.example',
@@ -105,6 +119,7 @@ authRouter.get('/auth/setup-status', (_req, res) => {
     full_name: string;
     password_hash: string | null;
     is_platform_admin: number;
+    platform_role: string | null;
     role_code: RoleCode;
     merchant_name: string | null;
   }>;
@@ -119,7 +134,10 @@ authRouter.get('/auth/setup-status', (_req, res) => {
     sandboxAccounts: rows.map((r) => ({
       email: r.email,
       fullName: r.full_name,
-      roleCode: r.role_code,
+      roleCode:
+        r.is_platform_admin === 1
+          ? resolvePlatformUserRole(r.email, r.platform_role)
+          : r.role_code,
       merchantName: r.merchant_name,
       claimed: Boolean(r.password_hash),
     })),
@@ -140,7 +158,7 @@ authRouter.post('/auth/claim-account', authLimiter, (req, res) => {
   const email = parsed.data.email.toLowerCase();
   const userRow = db
     .prepare(
-      `SELECT id, email, full_name, password_hash, status, is_platform_admin
+      `SELECT id, email, full_name, password_hash, status, is_platform_admin, platform_role
        FROM users WHERE email = ?`
     )
     .get(email) as
@@ -151,6 +169,7 @@ authRouter.post('/auth/claim-account', authLimiter, (req, res) => {
         password_hash: string | null;
         status: string;
         is_platform_admin: number;
+        platform_role: string | null;
       }
     | undefined;
 
@@ -183,7 +202,6 @@ authRouter.post('/auth/claim-account', authLimiter, (req, res) => {
      WHERE id = ? AND password_hash IS NULL`
   ).run(passwordHash, now, userRow.id);
 
-  // Resolve role & merchant
   const membership = db
     .prepare(
       `SELECT mu.merchant_id, mu.role_code, m.name as merchant_name, m.merchant_code
@@ -196,14 +214,10 @@ authRouter.post('/auth/claim-account', authLimiter, (req, res) => {
     | { merchant_id: string; role_code: RoleCode; merchant_name: string; merchant_code: string }
     | undefined;
 
-  let roleCode: RoleCode = membership?.role_code ?? 'merchant_admin';
-  if (userRow.is_platform_admin === 1) {
-    const mapRow = db
-      .prepare("SELECT value FROM platform_settings WHERE key = 'platform_admin_role_map'")
-      .get() as { value: string } | undefined;
-    const roleMap = mapRow ? (JSON.parse(mapRow.value) as Record<string, RoleCode>) : {};
-    roleCode = roleMap[email] ?? 'super_admin';
-  }
+  const roleCode: RoleCode =
+    userRow.is_platform_admin === 1
+      ? resolvePlatformUserRole(email, userRow.platform_role)
+      : membership?.role_code ?? 'merchant_admin';
 
   const token = createSessionForUser({
     userId: userRow.id,
@@ -284,7 +298,7 @@ authRouter.post('/auth/register', authLimiter, (req, res) => {
     db.prepare(
       `INSERT INTO merchants
         (id, organisation_id, name, merchant_code, business_type, website_url, settlement_currency, onboarding_status, sandbox_enabled, support_email, webhook_url, webhook_secret, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, '', 'INR', 'sandbox_active', 1, ?, '', ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, '', 'INR', 'pending_review', 1, ?, '', ?, ?, ?)`
     ).run(
       merchantId,
       orgId,
@@ -299,8 +313,26 @@ authRouter.post('/auth/register', authLimiter, (req, res) => {
 
     db.prepare(
       `INSERT INTO merchant_users (id, merchant_id, user_id, role_code, status, created_at)
-       VALUES (?, ?, ?, 'merchant_admin', 'active', ?)`
+       VALUES (?, ?, ?, 'merchant_owner', 'active', ?)`
     ).run(`mu_${crypto.randomBytes(6).toString('hex')}`, merchantId, userId, now);
+
+    // Initialize 7-step onboarding dossier in draft
+    db.prepare(
+      `INSERT INTO merchant_onboarding_apps
+        (id, merchant_id, current_step, status, legal_entity_name, brand_name, industry_category, rep_name, rep_email, submitted_by_user_id, created_at, updated_at)
+       VALUES (?, ?, 1, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `onb_${crypto.randomBytes(6).toString('hex')}`,
+      merchantId,
+      parsed.data.companyName,
+      parsed.data.companyName,
+      parsed.data.businessType,
+      parsed.data.fullName,
+      email,
+      userId,
+      now,
+      now
+    );
 
     provisionDefaultProvidersForMerchant(db, merchantId, now);
 
@@ -316,14 +348,14 @@ authRouter.post('/auth/register', authLimiter, (req, res) => {
 
   const token = createSessionForUser({
     userId,
-    roleCode: 'merchant_admin',
+    roleCode: 'merchant_owner',
     merchantId,
   });
 
   writeAuditLog({
     actorUserId: userId,
     actorEmail: email,
-    actorRole: 'merchant_admin',
+    actorRole: 'merchant_owner',
     merchantId,
     action: 'merchant.self_registered',
     entityType: 'merchant',
@@ -337,12 +369,12 @@ authRouter.post('/auth/register', authLimiter, (req, res) => {
       id: userId,
       email,
       fullName: parsed.data.fullName,
-      roleCode: 'merchant_admin' as RoleCode,
+      roleCode: 'merchant_owner' as RoleCode,
       isPlatformAdmin: false,
       merchantId,
       merchantName: parsed.data.companyName,
       merchantCode,
-      permissions: getPermissionsForRole('merchant_admin'),
+      permissions: getPermissionsForRole('merchant_owner'),
     },
   });
 });
@@ -358,7 +390,7 @@ authRouter.post('/auth/login', authLimiter, (req, res) => {
   const email = parsed.data.email.toLowerCase();
   const userRow = db
     .prepare(
-      `SELECT id, email, full_name, password_hash, status, is_platform_admin
+      `SELECT id, email, full_name, password_hash, status, is_platform_admin, platform_role
        FROM users WHERE email = ?`
     )
     .get(email) as
@@ -369,6 +401,7 @@ authRouter.post('/auth/login', authLimiter, (req, res) => {
         password_hash: string | null;
         status: string;
         is_platform_admin: number;
+        platform_role: string | null;
       }
     | undefined;
 
@@ -425,14 +458,10 @@ authRouter.post('/auth/login', authLimiter, (req, res) => {
     return;
   }
 
-  let roleCode: RoleCode = membership?.role_code ?? 'merchant_admin';
-  if (userRow.is_platform_admin === 1) {
-    const mapRow = db
-      .prepare("SELECT value FROM platform_settings WHERE key = 'platform_admin_role_map'")
-      .get() as { value: string } | undefined;
-    const roleMap = mapRow ? (JSON.parse(mapRow.value) as Record<string, RoleCode>) : {};
-    roleCode = roleMap[email] ?? 'super_admin';
-  }
+  const roleCode: RoleCode =
+    userRow.is_platform_admin === 1
+      ? resolvePlatformUserRole(email, userRow.platform_role)
+      : membership?.role_code ?? 'merchant_admin';
 
   const token = createSessionForUser({
     userId: userRow.id,

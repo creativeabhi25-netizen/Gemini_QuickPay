@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { getProviderAdapter } from '../adapters/index.ts';
 import type {
+  FailureCategory,
   PaymentAttemptRecord,
   PaymentMethod,
   ProviderCode,
@@ -41,6 +42,22 @@ export interface CreateSandboxPaymentResult {
   transaction: TransactionRecord | null;
   attempts: PaymentAttemptRecord[];
   routingTrace: RoutingDecisionTrace;
+}
+
+export function classifyFailureCategory(errorCode: string | null): FailureCategory | null {
+  if (!errorCode) return null;
+  const code = errorCode.toUpperCase();
+  if (code.includes('TIMEOUT')) return 'Provider timeout';
+  if (code.includes('INSUFFICIENT')) return 'Insufficient funds';
+  if (code.includes('DO_NOT_HONOUR') || code.includes('DECLINE')) return 'Do not honour';
+  if (code.includes('INVALID')) return 'Invalid payment details';
+  if (code.includes('AUTH')) return 'Authentication failure';
+  if (code.includes('ISSUER')) return 'Issuer unavailable';
+  if (code.includes('NETWORK')) return 'Network error';
+  if (code.includes('RISK')) return 'Risk rejection';
+  if (code.includes('CONFIG') || code.includes('UNAVAILABLE')) return 'Merchant configuration issue';
+  if (code.includes('TECH') || code.includes('ERROR')) return 'Technical error';
+  return 'Unknown or unmapped error';
 }
 
 export function executeSandboxPayment(
@@ -129,7 +146,6 @@ export function executeSandboxPayment(
     };
   }
 
-  // Create initial intent in processing state
   db.prepare(
     `INSERT INTO payment_intents
       (id, merchant_id, idempotency_key, amount_minor, currency, payment_method, customer_ref, customer_email, order_ref, description, status, selected_provider_code, routing_reason_json, metadata_json, created_at, updated_at)
@@ -277,6 +293,7 @@ export function executeSandboxPayment(
   const finalTxnStatus = finalRes.succeeded ? 'captured' : 'failed';
   const feeMinor = Math.round((input.amountMinor * finalCfg.feeBps) / 10000);
   const netAmountMinor = finalRes.succeeded ? input.amountMinor - feeMinor : 0;
+  const failCategory = finalRes.succeeded ? null : classifyFailureCategory(finalRes.errorCode);
 
   db.prepare(
     `UPDATE payment_intents
@@ -287,8 +304,8 @@ export function executeSandboxPayment(
   const txnId = `txn_${crypto.randomBytes(8).toString('hex')}`;
   db.prepare(
     `INSERT INTO transactions
-      (id, payment_intent_id, merchant_id, provider_code, payment_method, amount_minor, currency, fee_minor, net_amount_minor, status, provider_txn_id, customer_ref, order_ref, routing_explanation, is_demo_data, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+      (id, payment_intent_id, merchant_id, provider_code, payment_method, amount_minor, currency, fee_minor, net_amount_minor, status, provider_txn_id, customer_ref, order_ref, routing_explanation, failure_category, provider_response_code, provider_response_desc, is_demo_data, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
   ).run(
     txnId,
     intentId,
@@ -304,6 +321,9 @@ export function executeSandboxPayment(
     input.customerRef,
     input.orderRef,
     finalExplanation,
+    failCategory,
+    finalRes.errorCode ?? '00_APPROVED',
+    finalRes.errorMessage ?? 'Sandbox payment authorized and captured',
     now,
     now
   );
@@ -339,7 +359,7 @@ export function executeSandboxPayment(
     now
   );
 
-  // 7. Create pending reconciliation record for captured txns
+  // 7. Create pending reconciliation record + revenue ledger entry for captured txns
   if (finalRes.succeeded) {
     db.prepare(
       `INSERT INTO reconciliation_records
@@ -354,6 +374,69 @@ export function executeSandboxPayment(
       netAmountMinor,
       now
     );
+
+    const plan = db
+      .prepare(
+        `SELECT * FROM commercial_plans
+         WHERE merchant_id = ? AND provider_code = ? AND approval_status = 'approved'
+           AND (payment_method = ? OR payment_method = 'all')
+         ORDER BY CASE WHEN payment_method = ? THEN 0 ELSE 1 END, version_number DESC
+         LIMIT 1`
+      )
+      .get(input.merchantId, finalProvider, input.paymentMethod, input.paymentMethod) as
+      | {
+          id: string;
+          provider_cost_bps: number;
+          merchant_price_bps: number;
+          quickpay_markup_bps: number;
+          tax_pct: number;
+        }
+      | undefined;
+
+    const markupBps = plan ? plan.quickpay_markup_bps : 6;
+    const qpRevenueMinor = Math.round((input.amountMinor * markupBps) / 10000);
+    const providerCostMinor = plan
+      ? Math.round((input.amountMinor * plan.provider_cost_bps) / 10000)
+      : Math.max(0, feeMinor - qpRevenueMinor);
+    const merchantChargeMinor = plan
+      ? Math.round((input.amountMinor * plan.merchant_price_bps) / 10000)
+      : feeMinor;
+    const taxMinor = Math.round((qpRevenueMinor * (plan?.tax_pct ?? 18)) / 100);
+
+    db.prepare(
+      `INSERT OR IGNORE INTO revenue_ledger
+        (id, transaction_id, merchant_id, provider_code, commercial_plan_id, eligible_gmv_minor, provider_cost_minor, merchant_charge_minor, quickpay_revenue_minor, tax_minor, commission_status, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      `rev_${txnId}`,
+      txnId,
+      input.merchantId,
+      finalProvider,
+      plan?.id ?? null,
+      input.amountMinor,
+      providerCostMinor,
+      merchantChargeMinor,
+      qpRevenueMinor,
+      taxMinor,
+      plan ? 'earned' : 'expected',
+      now
+    );
+  } else {
+    // Check if failed txn should trigger an ops alert based on active alert rules
+    if (finalRes.errorCode?.includes('TIMEOUT')) {
+      db.prepare(
+        `INSERT INTO ops_alerts
+          (id, rule_code, title, priority, status, provider_code, merchant_id, observed_value, root_cause, resolution_notes, triggered_at)
+         VALUES (?, 'LATENCY_SPIKE', ?, 'high', 'open', ?, ?, ?, 'Simulated provider timeout during authorization', '', ?)`
+      ).run(
+        `alt_${crypto.randomBytes(6).toString('hex')}`,
+        `Sandbox timeout observed on ${finalProvider} for order ${input.orderRef}`,
+        finalProvider,
+        input.merchantId,
+        `${finalRes.errorCode}`,
+        now
+      );
+    }
   }
 
   writeAuditLog({
@@ -369,6 +452,7 @@ export function executeSandboxPayment(
       amountMinor: input.amountMinor,
       method: input.paymentMethod,
       fallbackUsed: routingTrace.fallbackUsed,
+      failureCategory: failCategory,
     },
     ipAddress: input.ipAddress,
   });
@@ -405,6 +489,9 @@ export function mapTransactionRow(row: Record<string, unknown>): TransactionReco
     customerRef: String(row.customer_ref),
     orderRef: String(row.order_ref),
     routingExplanation: String(row.routing_explanation),
+    failureCategory: row.failure_category ? String(row.failure_category) : null,
+    providerResponseCode: row.provider_response_code ? String(row.provider_response_code) : null,
+    providerResponseDesc: row.provider_response_desc ? String(row.provider_response_desc) : null,
     isDemoData: Number(row.is_demo_data) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),

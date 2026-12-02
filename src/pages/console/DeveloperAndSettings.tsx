@@ -138,6 +138,7 @@ export function WebhooksView({
                 <option value="razorpay">Razorpay</option>
                 <option value="payu">PayU</option>
                 <option value="cashfree">Cashfree</option>
+                <option value="paytm">Paytm</option>
                 <option value="stripe">Stripe</option>
               </select>
               <select
@@ -247,6 +248,7 @@ export function DeveloperSettingsView({
   canEditDev: boolean;
 }) {
   const { token } = useAuth();
+  const [devTab, setDevTab] = useState<'credentials' | 'docs' | 'errors' | 'snippets'>('credentials');
   const [keys, setKeys] = useState<ApiKeyRecord[]>([]);
   const [keyName, setKeyName] = useState('');
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
@@ -324,14 +326,111 @@ export function DeveloperSettingsView({
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-[#171B18]">
-          API & Developer Settings
-        </h1>
-        <p className="text-xs text-[#5E6760] mt-1">
-          Sandbox API credentials are SHA-256 hashed at rest and shown only once at creation
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-[#171B18]">
+            Developer Portal & Sandbox Credentials
+          </h1>
+          <p className="text-xs text-[#5E6760] mt-1">
+            Sandbox API credentials (SHA-256 hashed), API endpoint specs, failure codes, and SDK snippets
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1 border border-[#E4E1D6] bg-[#FCFCF9] p-1">
+          {[
+            { id: 'credentials', label: 'Keys & Webhooks' },
+            { id: 'docs', label: 'API Endpoints' },
+            { id: 'errors', label: 'Error Codes (11)' },
+            { id: 'snippets', label: 'Code Snippets' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setDevTab(t.id as typeof devTab)}
+              className={`px-3 py-1.5 text-xs font-medium ${
+                devTab === t.id ? 'bg-[#0F2A1E] text-[#F9F8F4]' : 'text-[#5E6760] hover:text-[#171B18]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {devTab === 'docs' && (
+        <div className="border border-[#E4E1D6] bg-[#FCFCF9] divide-y divide-[#F1EFE8]">
+          {[
+            { method: 'POST', path: '/api/merchant/payments', desc: 'Create idempotent sandbox payment intent with deterministic routing & automatic provider fallback.' },
+            { method: 'GET', path: '/api/merchant/transactions', desc: 'List tenant-isolated sandbox transactions filtered by status, provider, or payment method.' },
+            { method: 'POST', path: '/api/merchant/routing-rules/simulate', desc: 'Dry-run evaluate routing rules and provider health without creating a ledger transaction.' },
+            { method: 'POST', path: '/api/merchant/refunds', desc: 'Execute full or partial sandbox refund with server-side balance & over-refund validation.' },
+            { method: 'POST', path: '/api/merchant/webhooks/verify', desc: 'Verify HMAC-SHA256 webhook signature timestamps (t=...,v1=...) against merchant secret.' },
+          ].map((ep) => (
+            <div key={ep.path} className="p-5 space-y-1">
+              <div className="flex items-center gap-3 font-mono text-xs">
+                <span className="px-2 py-0.5 bg-[#0F2A1E] text-[#C8F550] font-semibold">{ep.method}</span>
+                <span className="text-[#171B18] font-medium">{ep.path}</span>
+              </div>
+              <p className="text-xs text-[#5E6760]">{ep.desc}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {devTab === 'errors' && (
+        <div className="border border-[#E4E1D6] bg-[#FCFCF9] overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[#E4E1D6] text-[#5E6760]">
+                <th className="py-3 px-4 font-medium">Normalized Error Code</th>
+                <th className="py-3 px-4 font-medium">Standard Failure Category</th>
+                <th className="py-3 px-4 font-medium">Fallback Behavior</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1EFE8]">
+              {[
+                ['ISSUER_DECLINED', 'Insufficient funds / Bank or card issuer decline', 'Surface decline to customer or retry backup rail'],
+                ['GATEWAY_TIMEOUT', 'Provider / network timeout', 'Automatic fallback + Ops timeout alert triggered'],
+                ['INVALID_AUTH', 'Authentication / OTP / 3DS failure', 'Customer re-authentication required'],
+                ['RISK_BLOCKED', 'Risk / fraud block', 'Hold or reject via compliance check'],
+                ['INVALID_PAYLOAD', 'Invalid card / UPI / request parameters', '400 Bad Request — fix payload'],
+                ['DUPLICATE_ORDER', 'Duplicate order or idempotency conflict', 'Returns original transaction safely'],
+                ['EXPIRED_SESSION', 'Expired payment link / session', 'Initialize new PaymentIntent'],
+                ['PROVIDER_UNAVAILABLE', 'Provider gateway down or maintenance', 'Automatic fallback to secondary priority adapter'],
+                ['UNSUPPORTED_INSTRUMENT', 'Payment method/currency unsupported by provider', 'Skipped during candidate pre-filtering'],
+                ['LIMIT_EXCEEDED', 'Merchant ticket limit or velocity exceeded', 'Rejected by routing min/max bounds'],
+                ['UNMAPPED_ERROR', 'Unknown or unmapped error', 'Logged for engineering triage'],
+              ].map(([code, cat, act]) => (
+                <tr key={code}>
+                  <td className="py-2.5 px-4 font-mono text-[#991B1B]">{code}</td>
+                  <td className="py-2.5 px-4 font-medium text-[#171B18]">{cat}</td>
+                  <td className="py-2.5 px-4 text-[#5E6760]">{act}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {devTab === 'snippets' && (
+        <div className="border border-[#E4E1D6] bg-[#121513] text-[#F9F8F4] p-6 space-y-4 font-mono text-xs overflow-x-auto">
+          <p className="text-[#C8F550]"># Create Idempotent Sandbox Payment (cURL)</p>
+          <pre>{`curl -X POST https://your-quickpay-host/api/merchant/payments \\
+  -H "Authorization: Bearer <SESSION_OR_API_TOKEN>" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "idempotencyKey": "ord_9912_attempt_1",
+    "amountMinor": 250000,
+    "currency": "INR",
+    "paymentMethod": "upi",
+    "customerRef": "cust_ananya_01",
+    "orderRef": "ORD-2026-9912"
+  }'`}</pre>
+        </div>
+      )}
+
+      {devTab === 'credentials' && (
+      <>
 
       {error && <FeedbackBanner type="error" message={error} onDismiss={() => setError(null)} />}
       {feedback && (
@@ -453,6 +552,8 @@ export function DeveloperSettingsView({
           </tbody>
         </table>
       </div>
+      </>
+      )}
     </div>
   );
 }
@@ -570,9 +671,12 @@ export function TeamView({
               onChange={(e) => setRoleCode(e.target.value)}
               className="w-full px-3 py-2 text-xs border border-[#E4E1D6] bg-[#F9F8F4]"
             >
+              <option value="merchant_owner">Merchant Owner</option>
               <option value="merchant_admin">Merchant Administrator</option>
-              <option value="merchant_analyst">Merchant Analyst</option>
+              <option value="finance_manager">Finance Manager</option>
+              <option value="ops_user">Operations User</option>
               <option value="developer">Developer</option>
+              <option value="merchant_analyst">Read-only Analyst</option>
             </select>
           </div>
           <div>

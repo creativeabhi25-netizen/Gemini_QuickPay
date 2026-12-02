@@ -36,20 +36,28 @@ export function formatDateTime(iso: string): string {
 }
 
 export function formatRoleLabel(role: string): string {
-  switch (role) {
-    case 'super_admin':
-      return 'Super Administrator';
-    case 'ops_admin':
-      return 'Operations Administrator';
-    case 'merchant_admin':
-      return 'Merchant Administrator';
-    case 'merchant_analyst':
-      return 'Merchant Analyst';
-    case 'developer':
-      return 'Developer';
-    default:
-      return role;
-  }
+  const labels: Record<string, string> = {
+    super_admin: 'Super Administrator',
+    founder: 'Founder',
+    business_head: 'Business Head',
+    sales_manager: 'Sales Manager',
+    relationship_manager: 'Relationship Manager',
+    merchant_onboarding: 'Merchant Onboarding',
+    kyc_reviewer: 'KYC Reviewer',
+    payment_ops: 'Payment Operations',
+    finance: 'Finance',
+    tech_admin: 'Technical Administrator',
+    customer_support: 'Customer Support',
+    auditor: 'Read-only Auditor',
+    ops_admin: 'Operations Administrator',
+    merchant_owner: 'Merchant Owner',
+    merchant_admin: 'Merchant Administrator',
+    finance_manager: 'Finance Manager',
+    ops_user: 'Operations User',
+    developer: 'Developer',
+    merchant_analyst: 'Read-only Analyst',
+  };
+  return labels[role] ?? role;
 }
 
 export function formatProviderName(code: string): string {
@@ -60,10 +68,12 @@ export function formatProviderName(code: string): string {
       return 'PayU';
     case 'cashfree':
       return 'Cashfree';
+    case 'paytm':
+      return 'Paytm';
     case 'stripe':
       return 'Stripe';
     default:
-      return code;
+      return code.charAt(0).toUpperCase() + code.slice(1);
   }
 }
 

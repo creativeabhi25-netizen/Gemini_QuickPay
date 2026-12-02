@@ -5,7 +5,7 @@ export interface AuditInput {
   actorUserId: string | null;
   actorEmail: string;
   actorRole: string;
-  merchantId: string | null;
+  merchantId?: string | null;
   action: string;
   entityType: string;
   entityId: string;
@@ -25,7 +25,7 @@ export function writeAuditLog(input: AuditInput): void {
     input.actorUserId,
     input.actorEmail,
     input.actorRole,
-    input.merchantId,
+    input.merchantId ?? null,
     input.action,
     input.entityType,
     input.entityId,
